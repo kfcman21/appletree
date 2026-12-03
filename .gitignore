@@ -1,0 +1,8 @@
+﻿node_modules/
+dist/
+vite_cache/
+.vercel/
+.env
+.env.local
+server/data/store.json
+*.log

@@ -1,0 +1,1004 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
+import {
+  Mail,
+  Send,
+  AlertTriangle,
+  Sparkles,
+  Users,
+  Award,
+  LogOut,
+  Heart,
+  Smile,
+  CheckCircle2,
+  X,
+  MessageCircle,
+  Lock
+} from 'lucide-react';
+import AppleTreeMap from './AppleTreeMap.jsx';
+import {
+  CHARACTER_AVATARS,
+  EMOTION_TEMPLATES,
+  getStudentBadges,
+  getTreeStage,
+  QUICK_EMOTES
+} from '../../shared/gameConfig.js';
+import { checkProfanity } from '../../shared/profanityFilter.js';
+
+export default function StudentWorld({ session, onExit }) {
+  const { code, studentNumber } = session;
+  const [avatar, setAvatar] = useState(session.avatar || 'apple');
+  const [view, setView] = useState(session.initialView);
+  const [players, setPlayers] = useState([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chats, setChats] = useState(session.initialView?.recentChats || []);
+  const [effects, setEffects] = useState([]);
+  const [toast, setToast] = useState(null);
+
+  // 모달 상태
+  const [activeModal, setActiveModal] = useState(null); // 'compose' | 'inbox' | 'tree' | 'badges' | 'friends' | null
+  const [composeType, setComposeType] = useState('thanks');
+  const [composeTo, setComposeTo] = useState(studentNumber === 1 ? 2 : 1);
+  const [composeTag, setComposeTag] = useState(EMOTION_TEMPLATES.thanks.tags[0]);
+  const [composeText, setComposeText] = useState('');
+  const [composePublic, setComposePublic] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
+  // 편지함 탭 & 답장
+  const [mailTab, setMailTab] = useState('inbox');
+  const [replyDrafts, setReplyDrafts] = useState({});
+
+  // 비속어 경고 팝업
+  const [warningPopup, setWarningPopup] = useState(null);
+
+  const socketRef = useRef(null);
+  const socketConnectedRef = useRef(false);
+  const latestPosRef = useRef({ x: 700, y: 605, facing: 'down', walking: false });
+  const avatarRef = useRef(avatar);
+  const chatEndRef = useRef(null);
+
+  avatarRef.current = avatar;
+
+  const showToast = (text, kind = 'success') => {
+    setToast({ text, kind, id: Date.now() });
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const refreshView = async () => {
+    try {
+      const res = await fetch(`/api/student/${code}/${studentNumber}`);
+      if (res.ok) {
+        const data = await res.json();
+        setView(data);
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  // Socket.IO 연결 + Vercel Serverless 환경 자동 HTTP 동기화 폴백
+  useEffect(() => {
+    const socket = io({
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 2,
+      timeout: 3000
+    });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socketConnectedRef.current = true;
+      socket.emit('student:join-map', { code, studentNumber, avatar: avatarRef.current });
+    });
+
+    socket.on('disconnect', () => {
+      socketConnectedRef.current = false;
+    });
+
+    socket.on('connect_error', () => {
+      socketConnectedRef.current = false;
+    });
+
+    socket.on('players:update', (list) => {
+      setPlayers(list);
+    });
+
+    socket.on('player:moved', (moved) => {
+      setPlayers((prev) =>
+        prev.map((p) =>
+          p.studentNumber === moved.studentNumber
+            ? { ...p, x: moved.x, y: moved.y, facing: moved.facing, walking: moved.walking }
+            : p
+        )
+      );
+    });
+
+    socket.on('player:emote', ({ studentNumber: num, emote, expiresAt }) => {
+      setPlayers((prev) =>
+        prev.map((p) => (p.studentNumber === num ? { ...p, emote, emoteExpiresAt: expiresAt } : p))
+      );
+    });
+
+    socket.on('chat:new', (entry) => {
+      setChats((prev) => [...prev.slice(-39), entry]);
+      setPlayers((prev) =>
+        prev.map((p) =>
+          p.studentNumber === entry.studentNumber
+            ? { ...p, chatText: entry.text, chatExpiresAt: Date.now() + 6000 }
+            : p
+        )
+      );
+    });
+
+    socket.on('map:effect', (eff) => {
+      setEffects((prev) => [...prev.slice(-10), { ...eff, ts: Date.now() }]);
+      if (eff.levelUp) {
+        showToast(`🎉 우리 반 사과나무가 Lv.${eff.levelUp.level} ${eff.levelUp.name}(으)로 자랐어요!`, 'celebrate');
+      }
+    });
+
+    socket.on('messages:refresh', (info) => {
+      refreshView();
+      if (info?.targetNumber === studentNumber) {
+        if (info.type === 'reconcile') {
+          showToast(`🤝 ${info.fromNumber}번 친구가 화해 답장을 보냈어요! 사과·행복 포인트 적립!`, 'celebrate');
+        } else {
+          showToast(`💌 ${info.fromNumber}번 친구에게서 따뜻한 마음이 도착했어요!`, 'info');
+        }
+      }
+    });
+
+    socket.on('class:state-changed', (patch) => {
+      setView((prev) => (prev ? { ...prev, ...patch } : prev));
+    });
+
+    socket.on('student:moderation', ({ studentNumber: target, muted, warningReset }) => {
+      if (Number(target) === Number(studentNumber)) {
+        refreshView();
+        if (muted) {
+          showToast('⚠️ 선생님이 채팅 및 메시지 전송을 잠시 제한했어요.', 'warn');
+        } else if (warningReset) {
+          showToast('✨ 선생님이 경고 기록을 초기화해 주셨어요. 고운 말을 함께 지켜요!', 'success');
+        } else {
+          showToast('✅ 채팅 제한이 해제되었어요!', 'success');
+        }
+      }
+    });
+
+    // Serverless(Vercel) HTTP Heartbeat 폴백
+    const doHeartbeat = async () => {
+      if (socketConnectedRef.current) return;
+      try {
+        const res = await fetch(`/api/student/${code}/heartbeat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            studentNumber,
+            avatar: avatarRef.current,
+            ...latestPosRef.current
+          })
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.players)) setPlayers(data.players);
+        if (data.view) {
+          setView(data.view);
+          if (Array.isArray(data.view.recentChats)) {
+            setChats(data.view.recentChats);
+          }
+        }
+      } catch {
+        // ignore transient network hiccup
+      }
+    };
+
+    const initialTimer = setTimeout(doHeartbeat, 900);
+    const pollInterval = setInterval(doHeartbeat, 1800);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(pollInterval);
+      socket.disconnect();
+    };
+  }, [code, studentNumber]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chats]);
+
+  const handleMove = (pos) => {
+    latestPosRef.current = pos;
+    if (socketConnectedRef.current) {
+      socketRef.current?.emit('student:move', pos);
+    }
+  };
+
+  const handleEmote = async (emoteIcon) => {
+    const expiresAt = Date.now() + 3500;
+    setPlayers((prev) =>
+      prev.map((p) =>
+        Number(p.studentNumber) === Number(studentNumber)
+          ? { ...p, emote: emoteIcon, emoteExpiresAt: expiresAt }
+          : p
+      )
+    );
+    if (socketConnectedRef.current) {
+      socketRef.current?.emit('student:emote', { emote: emoteIcon });
+    } else {
+      fetch(`/api/student/${code}/emote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentNumber, emote: emoteIcon })
+      }).catch(() => {});
+    }
+  };
+
+  const handleAvatarChange = (newAvatar) => {
+    setAvatar(newAvatar);
+    if (socketConnectedRef.current) {
+      socketRef.current?.emit('student:avatar', { avatar: newAvatar });
+    } else {
+      fetch('/api/student/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, studentNumber, avatar: newAvatar })
+      }).catch(() => {});
+    }
+    showToast('귀여운 캐릭터로 변신했어요! ✨');
+  };
+
+  const customBadWords = view?.customBadWords || [];
+
+  // 실시간 입력 미리보기 비속어 감지 (학생에게 즉시 친절한 경고 표시)
+  const liveChatCheck = useMemo(
+    () => checkProfanity(chatInput, customBadWords),
+    [chatInput, customBadWords]
+  );
+  const liveComposeCheck = useMemo(
+    () => checkProfanity(composeText, customBadWords),
+    [composeText, customBadWords]
+  );
+
+  const handleSendChat = async (e) => {
+    e.preventDefault();
+    const text = chatInput.trim();
+    if (!text) return;
+
+    if (socketConnectedRef.current) {
+      socketRef.current?.emit('student:chat', { text }, (res) => {
+        if (!res?.ok) {
+          if (res?.profanity) {
+            setWarningPopup({
+              matchedWords: res.matchedWords || [],
+              suggestion: res.suggestion,
+              warningCount: res.warningCount || 1,
+              autoMuted: res.autoMuted
+            });
+            refreshView();
+          } else {
+            showToast(res?.error || '전송할 수 없어요.', 'warn');
+          }
+          return;
+        }
+        setChatInput('');
+      });
+      return;
+    }
+
+    // Vercel Serverless REST 폴백
+    try {
+      const res = await fetch(`/api/student/${code}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentNumber, text })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.profanity) {
+          setWarningPopup({
+            matchedWords: data.matchedWords || [],
+            suggestion: data.suggestion,
+            warningCount: data.warningCount || 1,
+            autoMuted: data.autoMuted
+          });
+          refreshView();
+        } else {
+          showToast(data.error || '전송할 수 없어요.', 'warn');
+        }
+        return;
+      }
+      setChatInput('');
+      if (data.chat) {
+        setChats((prev) => [...prev.slice(-39), data.chat]);
+        setPlayers((prev) =>
+          prev.map((p) =>
+            Number(p.studentNumber) === Number(studentNumber)
+              ? { ...p, chatText: data.chat.text, chatExpiresAt: Date.now() + 6000 }
+              : p
+          )
+        );
+      }
+    } catch {
+      showToast('네트워크 연결을 확인해 주세요.', 'warn');
+    }
+  };
+
+  const openComposeFor = (targetNum, defaultType = 'thanks') => {
+    const safeTarget =
+      targetNum && Number(targetNum) !== Number(studentNumber)
+        ? Number(targetNum)
+        : studentNumber === 1
+          ? 2
+          : 1;
+    setComposeTo(safeTarget);
+    setComposeType(defaultType);
+    setComposeTag(EMOTION_TEMPLATES[defaultType].tags[0]);
+    setComposeText('');
+    setComposePublic(defaultType === 'thanks');
+    setActiveModal('compose');
+  };
+
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    if (!composeText.trim()) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/student/${code}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromNumber: studentNumber,
+          toNumber: Number(composeTo),
+          type: composeType,
+          tag: composeTag,
+          content: composeText.trim(),
+          isPublic: composeType === 'thanks' ? composePublic : false
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.profanity) {
+          setWarningPopup({
+            matchedWords: data.matchedWords || [],
+            suggestion: data.suggestion,
+            warningCount: data.warningCount || 1,
+            autoMuted: data.autoMuted
+          });
+          refreshView();
+        } else {
+          showToast(data.error || '보내기에 실패했어요.', 'warn');
+        }
+        return;
+      }
+      setView(data.view);
+      setActiveModal(null);
+      setComposeText('');
+      const ptsMsg =
+        data.gainedHappiness > 0
+          ? `💛 행복 포인트 +${data.gainedHappiness}`
+          : `🍎 사과 포인트 +${data.gainedApple}`;
+      showToast(`${composeTo}번 친구에게 마음을 보냈어요! (${ptsMsg})`, 'celebrate');
+    } catch {
+      showToast('서버와 연결이 잠시 불안정해요.', 'warn');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReconcile = async (msg) => {
+    const replyText = (replyDrafts[msg.id] || '').trim();
+    try {
+      const res = await fetch(`/api/student/${code}/messages/${msg.id}/reconcile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentNumber, replyText })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.profanity) {
+          setWarningPopup({
+            matchedWords: data.matchedWords || [],
+            suggestion: data.suggestion,
+            warningCount: data.warningCount || 1,
+            autoMuted: data.autoMuted
+          });
+          refreshView();
+        } else {
+          showToast(data.error || '처리에 실패했어요.', 'warn');
+        }
+        return;
+      }
+      setView(data.view);
+      showToast(
+        msg.type === 'thanks'
+          ? '💛 고마움에 답장을 보냈어요! 행복 포인트 +10'
+          : '🤝 따뜻한 화해가 이루어졌어요! 사과 포인트 +20, 행복 포인트 +10',
+        'celebrate'
+      );
+    } catch {
+      showToast('네트워크 오류가 발생했어요.', 'warn');
+    }
+  };
+
+  const classPoints = view?.classPoints || { applePoints: 0, happinessPoints: 0 };
+  const totalClassPoints = classPoints.applePoints + classPoints.happinessPoints;
+  const treeStage = getTreeStage(totalClassPoints);
+  const me = view?.me || { applePoints: 0, happinessPoints: 0, warningCount: 0 };
+  const badges = getStudentBadges(me);
+  const pendingInboxCount = (view?.inbox || []).filter((m) => m.status !== 'reconciled').length;
+  const currentAvatarObj = CHARACTER_AVATARS.find((a) => a.id === avatar) || CHARACTER_AVATARS[0];
+
+  const friendNumbers = useMemo(() => {
+    const max = view?.studentCount || 25;
+    return Array.from({ length: max }, (_, i) => i + 1).filter((n) => n !== Number(studentNumber));
+  }, [view?.studentCount, studentNumber]);
+
+  const onlineSet = useMemo(() => new Set(players.map((p) => Number(p.studentNumber))), [players]);
+
+  return (
+    <div className="student-world">
+      {/* 상단 HUD */}
+      <header className="world-hud">
+        <div className="hud-left">
+          <div className="class-badge">
+            <span className="class-code-tag">{code}</span>
+            <strong>{view?.name || 'AppleTree'}</strong>
+          </div>
+          <button className="me-pill" onClick={() => setActiveModal('badges')} title="내 캐릭터와 배지 보기">
+            <span className="me-emoji">{currentAvatarObj.emoji}</span>
+            <span>{studentNumber}번</span>
+          </button>
+        </div>
+
+        {/* 중앙: 우리 반 AppleTree 성장 바 */}
+        <button className="tree-progress-hud" onClick={() => setActiveModal('tree')}>
+          <div className="tree-hud-top">
+            <span>
+              {treeStage.current.badge} <strong>Lv.{treeStage.current.level} {treeStage.current.name}</strong>
+            </span>
+            <span className="tree-hud-pts">
+              🍎 {classPoints.applePoints} · 💛 {classPoints.happinessPoints}
+            </span>
+          </div>
+          <div className="tree-bar-track">
+            <div className="tree-bar-fill" style={{ width: `${treeStage.progress}%` }} />
+          </div>
+        </button>
+
+        {/* 우측: 내 포인트 & 나가기 */}
+        <div className="hud-right">
+          <div className="point-chip apple" title="내 사과 포인트">
+            🍎 <strong>{me.applePoints}</strong>
+          </div>
+          <div className="point-chip happy" title="내 행복 포인트">
+            💛 <strong>{me.happinessPoints}</strong>
+          </div>
+          <button className="hud-icon-btn" onClick={() => setActiveModal('friends')} title="우리 반 친구들">
+            <Users size={18} />
+            <span>{players.length}</span>
+          </button>
+          <button className="hud-icon-btn" onClick={() => setActiveModal('inbox')} title="내 마음 편지함">
+            <Mail size={18} />
+            {pendingInboxCount > 0 && <em className="notif-dot">{pendingInboxCount}</em>}
+          </button>
+          <button className="hud-icon-btn exit" onClick={onExit} title="나가기">
+            <LogOut size={18} />
+          </button>
+        </div>
+      </header>
+
+      {/* 상태 알림 바 (교사 동결 / 경고 뮤트) */}
+      {view?.frozen && (
+        <div className="status-banner frozen">
+          ⏸️ 선생님이 잠시 활동을 멈춰두었어요. 선생님 안내를 들어 주세요!
+        </div>
+      )}
+      {view?.isMuted && (
+        <div className="status-banner muted">
+          🔇 비속어 경고 누적으로 채팅·편지 전송이 잠시 제한되었어요. 선생님께 말씀드려 주세요!
+        </div>
+      )}
+
+      {/* 토스트 알림 */}
+      {toast && <div className={`world-toast ${toast.kind}`}>{toast.text}</div>}
+
+      {/* 메인 맵 + 우측 소통 패널 */}
+      <div className="world-body">
+        <div className="map-stage">
+          <AppleTreeMap
+            myNumber={studentNumber}
+            myAvatar={avatar}
+            players={players}
+            classPoints={classPoints}
+            publicFruits={view?.publicFruits || []}
+            effects={effects}
+            onMove={handleMove}
+            onSelectStudent={(targetNum) => openComposeFor(targetNum, 'thanks')}
+            onOpenTree={() => setActiveModal('tree')}
+            onOpenMailbox={() => setActiveModal('inbox')}
+          />
+
+          {/* 하단 빠른 액션 플로팅 바 */}
+          <div className="floating-action-dock">
+            <button className="dock-btn happy" onClick={() => openComposeFor(null, 'thanks')}>
+              💛 고마움 전하기
+            </button>
+            <button className="dock-btn apple" onClick={() => openComposeFor(null, 'apology')}>
+              🍎 사과 · 서운함 전하기
+            </button>
+            <button className="dock-btn mail" onClick={() => setActiveModal('inbox')}>
+              💌 내 편지함
+              {pendingInboxCount > 0 && <span className="dock-badge">{pendingInboxCount}</span>}
+            </button>
+            <button className="dock-btn tree" onClick={() => setActiveModal('tree')}>
+              🌳 사과나무 열매 ({view?.publicFruits?.length || 0})
+            </button>
+            <button className="dock-btn badge-btn" onClick={() => setActiveModal('badges')}>
+              <Award size={16} /> 배지 ({badges.length})
+            </button>
+          </div>
+        </div>
+
+        {/* 우측 광장 실시간 말풍선 채팅 & 이모티콘 패널 */}
+        <aside className="plaza-sidebar">
+          <div className="sidebar-header">
+            <MessageCircle size={17} />
+            <strong>사과숲 광장 대화</strong>
+            <span className="online-pill">접속 {players.length}명</span>
+          </div>
+
+          <div className="emote-strip">
+            {QUICK_EMOTES.map((em) => (
+              <button
+                key={em.id}
+                className="emote-btn"
+                onClick={() => handleEmote(em.icon)}
+                title={em.label}
+              >
+                {em.icon}
+              </button>
+            ))}
+          </div>
+
+          <div className="chat-feed">
+            {chats.length === 0 ? (
+              <div className="empty-chat">
+                따뜻한 인사 한마디로<br />사과나무 광장을 밝혀 보아요 🌱
+              </div>
+            ) : (
+              chats.map((c) => (
+                <div
+                  key={c.id}
+                  className={`chat-bubble-row ${Number(c.studentNumber) === Number(studentNumber) ? 'mine' : ''}`}
+                >
+                  <span className="chat-num">{c.studentNumber}번</span>
+                  <div className="chat-text">{c.text}</div>
+                </div>
+              ))
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {liveChatCheck.blocked && (
+            <div className="inline-profanity-warn">
+              <AlertTriangle size={14} />
+              <span>고운 말이 아닌 표현이 감지되었어요! 다시 적어 볼까요?</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSendChat} className="chat-input-form">
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder={view?.isMuted ? '전송이 잠시 제한되었어요' : '따뜻한 말풍선 남기기...'}
+              maxLength={100}
+              disabled={view?.frozen || view?.isMuted}
+            />
+            <button type="submit" disabled={view?.frozen || view?.isMuted || !chatInput.trim()}>
+              <Send size={16} />
+            </button>
+          </form>
+        </aside>
+      </div>
+
+      {/* ---------- 모달 1: 감정 나누기 (고마움 / 사과 / 서운함) ---------- */}
+      {activeModal === 'compose' && (
+        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
+          <div className="modal-card compose-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>💌 친구에게 마음 전하기</h3>
+              <button className="close-x" onClick={() => setActiveModal(null)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="emotion-type-tabs">
+              {Object.entries(EMOTION_TEMPLATES).map(([key, cfg]) => (
+                <button
+                  type="button"
+                  key={key}
+                  className={`emotion-tab ${composeType === key ? 'active' : ''} type-${key}`}
+                  onClick={() => {
+                    setComposeType(key);
+                    setComposeTag(cfg.tags[0]);
+                    setComposePublic(key === 'thanks');
+                  }}
+                >
+                  {cfg.label}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleSendMessage} className="compose-form">
+              <div className="form-row-2">
+                <label className="field">
+                  <span>받는 친구 번호</span>
+                  <select value={composeTo} onChange={(e) => setComposeTo(Number(e.target.value))}>
+                    {friendNumbers.map((num) => (
+                      <option key={num} value={num}>
+                        {num}번 친구 {onlineSet.has(num) ? '🟢(광장 접속 중)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field">
+                  <span>마음 스티커 (상황 선택)</span>
+                  <select value={composeTag} onChange={(e) => setComposeTag(e.target.value)}>
+                    {EMOTION_TEMPLATES[composeType].tags.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="nvc-templates">
+                <span className="nvc-title">✨ 이렇게 시작해 볼까요? (클릭하면 자동 입력)</span>
+                <div className="nvc-chips">
+                  {EMOTION_TEMPLATES[composeType].prompts.map((p, idx) => (
+                    <button
+                      type="button"
+                      key={idx}
+                      className="nvc-chip"
+                      onClick={() => setComposeText(p)}
+                    >
+                      “{p}”
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="field">
+                <span>진심을 담은 메시지</span>
+                <textarea
+                  rows={4}
+                  value={composeText}
+                  onChange={(e) => setComposeText(e.target.value)}
+                  placeholder="상대방의 마음을 배려하며 따뜻하게 적어 보아요."
+                  maxLength={300}
+                  required
+                />
+              </label>
+
+              {liveComposeCheck.blocked && (
+                <div className="inline-profanity-warn big">
+                  <AlertTriangle size={18} />
+                  <div>
+                    <strong>잠깐! 상처를 줄 수 있는 표현이 들어있어요.</strong>
+                    <p>{liveComposeCheck.suggestion}</p>
+                  </div>
+                </div>
+              )}
+
+              {composeType === 'thanks' ? (
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={composePublic}
+                    onChange={(e) => setComposePublic(e.target.checked)}
+                  />
+                  <span>🌳 우리 반 AppleTree에 반짝이는 고마움 열매로 함께 걸기</span>
+                </label>
+              ) : (
+                <div className="privacy-notice-box">
+                  <Lock size={15} />
+                  <span>
+                    서운함·사과 편지는 <strong>받는 친구와 선생님만</strong> 볼 수 있는 1:1 비밀 편지로 안전하게 전달돼요.
+                    친구가 화해 버튼을 누르면 나무에 익명의 사과 열매가 열려요! 🍎
+                  </span>
+                </div>
+              )}
+
+              <div className="modal-actions">
+                <button type="button" className="secondary-btn" onClick={() => setActiveModal(null)}>
+                  취소
+                </button>
+                <button type="submit" className="primary-btn" disabled={submitting || !composeText.trim()}>
+                  {submitting
+                    ? '보내는 중...'
+                    : composeType === 'thanks'
+                      ? '💛 고마움 보내기 (+15 행복)'
+                      : '🍎 사과·마음 전하기 (+15 사과)'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 모달 2: 내 편지함 (받은 마음 / 보낸 마음 + 화해하기) ---------- */}
+      {activeModal === 'inbox' && (
+        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
+          <div className="modal-card wide-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>💌 {studentNumber}번 친구의 마음 편지함</h3>
+              <button className="close-x" onClick={() => setActiveModal(null)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="sub-tabs">
+              <button
+                className={`sub-tab ${mailTab === 'inbox' ? 'active' : ''}`}
+                onClick={() => setMailTab('inbox')}
+              >
+                받은 마음 ({view?.inbox?.length || 0})
+              </button>
+              <button
+                className={`sub-tab ${mailTab === 'outbox' ? 'active' : ''}`}
+                onClick={() => setMailTab('outbox')}
+              >
+                보낸 마음 ({view?.outbox?.length || 0})
+              </button>
+            </div>
+
+            <div className="mail-list">
+              {(mailTab === 'inbox' ? view?.inbox : view?.outbox)?.length === 0 ? (
+                <div className="empty-state">
+                  아직 편지가 없어요. 친구에게 먼저 따뜻한 마음을 보내 볼까요? 🌱
+                </div>
+              ) : (
+                (mailTab === 'inbox' ? view?.inbox : view?.outbox).map((m) => (
+                  <div key={m.id} className={`mail-card type-${m.type}`}>
+                    <div className="mail-card-top">
+                      <span className={`type-pill type-${m.type}`}>
+                        {EMOTION_TEMPLATES[m.type]?.label || m.type}
+                      </span>
+                      <span className="mail-who">
+                        {mailTab === 'inbox' ? `${m.fromNumber}번 친구가 보냄` : `${m.toNumber}번 친구에게 보냄`}
+                      </span>
+                      {m.status === 'reconciled' && (
+                        <span className="reconciled-pill">
+                          <CheckCircle2 size={14} /> {m.type === 'thanks' ? '답장 완료' : '화해 완료 🍎'}
+                        </span>
+                      )}
+                    </div>
+                    {m.tag && <div className="mail-tag">#{m.tag}</div>}
+                    <p className="mail-content">{m.content}</p>
+
+                    {m.status === 'reconciled' && m.replyText && (
+                      <div className="mail-reply-box">
+                        <strong>💬 답장:</strong> {m.replyText}
+                      </div>
+                    )}
+
+                    {mailTab === 'inbox' && m.status !== 'reconciled' && (
+                      <div className="reconcile-bar">
+                        <input
+                          type="text"
+                          placeholder={
+                            m.type === 'thanks'
+                              ? '고마운 답장을 적어보아요 (선택)'
+                              : '따뜻한 화해 답장을 적어보아요 (선택)'
+                          }
+                          value={replyDrafts[m.id] || ''}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))
+                          }
+                          maxLength={150}
+                        />
+                        <button className="reconcile-btn" onClick={() => handleReconcile(m)}>
+                          {m.type === 'thanks' ? '💛 고마워 답장 (+10)' : '🤝 마음 받았어 / 화해 (+20🍎)'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 모달 3: 우리 반 AppleTree 성장 & 열매 보기 ---------- */}
+      {activeModal === 'tree' && (
+        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
+          <div className="modal-card wide-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>🌳 우리 반 AppleTree 열매 광장</h3>
+              <button className="close-x" onClick={() => setActiveModal(null)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="tree-summary-banner">
+              <div className="tree-stage-badge">{treeStage.current.badge}</div>
+              <div className="tree-stage-info">
+                <h4>
+                  Lv.{treeStage.current.level} {treeStage.current.name}
+                </h4>
+                <p>{treeStage.current.description}</p>
+                <div className="tree-bar-track large">
+                  <div className="tree-bar-fill" style={{ width: `${treeStage.progress}%` }} />
+                </div>
+                <div className="tree-point-row">
+                  <span>🍎 학급 사과 포인트: <strong>{classPoints.applePoints}</strong></span>
+                  <span>💛 학급 행복 포인트: <strong>{classPoints.happinessPoints}</strong></span>
+                  {treeStage.next && (
+                    <span>다음 단계까지 {Math.max(0, treeStage.next.minPoints - totalClassPoints)}점!</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <h4 className="section-mini-title">✨ 사과나무에 열린 따뜻한 열매들 ({view?.publicFruits?.length || 0})</h4>
+            <div className="fruit-grid">
+              {(view?.publicFruits || []).length === 0 ? (
+                <div className="empty-state">아직 열린 열매가 없어요. 첫 번째 고마움 열매를 달아 보세요!</div>
+              ) : (
+                view.publicFruits.map((f) => (
+                  <div key={f.id} className={`fruit-card ${f.isReconciledFruit ? 'reconciled' : 'thanks'}`}>
+                    <div className="fruit-head">
+                      <span className="fruit-icon">{f.isReconciledFruit ? '🍎' : '💛'}</span>
+                      <strong>
+                        {f.isReconciledFruit
+                          ? '비밀 화해 사과 열매'
+                          : `${f.fromNumber}번 → ${f.toNumber}번`}
+                      </strong>
+                    </div>
+                    {f.tag && !f.isReconciledFruit && <span className="fruit-tag">#{f.tag}</span>}
+                    <p>{f.content}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 모달 4: 내 배지 & 캐릭터 변경 ---------- */}
+      {activeModal === 'badges' && (
+        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>🏅 {studentNumber}번의 성장 기록 & 캐릭터</h3>
+              <button className="close-x" onClick={() => setActiveModal(null)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="my-stats-grid">
+              <div className="stat-box apple">
+                <span>🍎 사과 포인트</span>
+                <strong>{me.applePoints}</strong>
+              </div>
+              <div className="stat-box happy">
+                <span>💛 행복 포인트</span>
+                <strong>{me.happinessPoints}</strong>
+              </div>
+              <div className="stat-box">
+                <span>💌 보낸 마음</span>
+                <strong>{me.sentCount || 0}</strong>
+              </div>
+              <div className="stat-box">
+                <span>🤝 화해 성공</span>
+                <strong>{me.reconciledCount || 0}</strong>
+              </div>
+            </div>
+
+            <div className="badge-section">
+              <h4>획득한 배지</h4>
+              {badges.length === 0 ? (
+                <p className="muted-text">친구에게 첫 마음을 전하면 배지를 받을 수 있어요!</p>
+              ) : (
+                <div className="badge-chips">
+                  {badges.map((b) => (
+                    <span key={b.id} className="badge-pill">
+                      {b.icon} {b.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="badge-section">
+              <h4>캐릭터 바꾸기</h4>
+              <div className="avatar-picker-grid">
+                {CHARACTER_AVATARS.map((c) => (
+                  <button
+                    key={c.id}
+                    className={`avatar-option ${avatar === c.id ? 'selected' : ''}`}
+                    onClick={() => handleAvatarChange(c.id)}
+                  >
+                    <span className="avatar-emoji">{c.emoji}</span>
+                    <span className="avatar-name">{c.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 모달 5: 우리 반 친구 목록 ---------- */}
+      {activeModal === 'friends' && (
+        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>👥 우리 반 친구에게 바로 마음 전하기</h3>
+              <button className="close-x" onClick={() => setActiveModal(null)}>
+                <X size={20} />
+              </button>
+            </div>
+            <p className="muted-text" style={{ marginBottom: 12 }}>
+              광장에 아직 들어오지 않은 친구에게도 편지를 보내두면, 다음에 들어왔을 때 확인할 수 있어요!
+            </p>
+            <div className="friends-number-grid">
+              {friendNumbers.map((num) => (
+                <button
+                  key={num}
+                  className={`friend-num-btn ${onlineSet.has(num) ? 'online' : ''}`}
+                  onClick={() => openComposeFor(num, 'thanks')}
+                >
+                  <span className="online-dot" />
+                  <strong>{num}번</strong>
+                  <small>{onlineSet.has(num) ? '접속 중' : '편지 보내기'}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 비속어 차단 경고 모달 ---------- */}
+      {warningPopup && (
+        <div className="modal-backdrop warning-backdrop" onClick={() => setWarningPopup(null)}>
+          <div className="modal-card warning-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="warning-icon-ring">
+              <AlertTriangle size={34} />
+            </div>
+            <h3>바르고 고운 말을 사용해 주세요!</h3>
+            <p className="warning-desc">
+              친구에게 상처를 줄 수 있는 표현이 감지되어 전송이 차단되었어요.
+              <br />
+              이 내용은 <strong>선생님 대시보드에도 안전 알림으로 기록</strong>됩니다.
+            </p>
+            <div className="warning-meter">
+              <span>누적 경고 횟수</span>
+              <strong>{warningPopup.warningCount} / 3회</strong>
+            </div>
+            {warningPopup.autoMuted && (
+              <div className="alert-box error">
+                경고가 3회 누적되어 채팅과 메시지 전송이 자동으로 일시 제한되었어요. 선생님과 이야기를 나누어 주세요.
+              </div>
+            )}
+            <div className="gentle-tip-box">
+              <Sparkles size={16} />
+              <span>{warningPopup.suggestion}</span>
+            </div>
+            <button className="primary-btn large" onClick={() => setWarningPopup(null)}>
+              고운 말로 다시 적어볼게요
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
