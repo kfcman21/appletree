@@ -124,3 +124,83 @@ export const QUICK_EMOTES = [
   { id: 'sparkle', icon: '✨', label: '응원해요' },
   { id: 'smile', icon: '😊', label: '반가워요' }
 ];
+
+export const MAP_THEMES = {
+  spring: {
+    id: 'spring',
+    name: '🌸 봄빛 벚꽃 사과숲',
+    shortName: '봄빛 벚꽃',
+    bgColor: '#a9e34b',
+    tileA: '#b2f2bb',
+    tileB: '#a3e9a4',
+    pathFill: '#f8f0dc',
+    pathStroke: '#e5d5b5',
+    fenceColor: '#b07d4f',
+    bushColor: '#37b24d',
+    leafColors: ['#40c057', '#37b24d', '#51cf66', '#40c057', '#69db7c', '#51cf66'],
+    leafStroke: '#2b8a3e',
+    pondFill: '#74c0fc',
+    pondStroke: '#339af0',
+    particleColor: 'rgba(255, 204, 224, 0.85)',
+    particleKind: 'petal',
+    nightTint: null
+  },
+  autumn: {
+    id: 'autumn',
+    name: '🍂 가을 단풍 과수원',
+    shortName: '가을 단풍',
+    bgColor: '#e8b86d',
+    tileA: '#f5d796',
+    tileB: '#edd089',
+    pathFill: '#f4e4c1',
+    pathStroke: '#d4b483',
+    fenceColor: '#8d5524',
+    bushColor: '#d96b27',
+    leafColors: ['#e8590c', '#d9480f', '#f76707', '#e67700', '#f59f00', '#fd7e14'],
+    leafStroke: '#9c3610',
+    pondFill: '#66a8f0',
+    pondStroke: '#3b82c4',
+    particleColor: 'rgba(232, 89, 12, 0.78)',
+    particleKind: 'leaf',
+    nightTint: null
+  },
+  winter: {
+    id: 'winter',
+    name: '❄️ 겨울 눈꽃 사과마을',
+    shortName: '겨울 눈꽃',
+    bgColor: '#d0ebff',
+    tileA: '#eef7ff',
+    tileB: '#e1f0ff',
+    pathFill: '#e9ecef',
+    pathStroke: '#cbd5e1',
+    fenceColor: '#7b8fa1',
+    bushColor: '#74c69d',
+    leafColors: ['#40916c', '#2d6a4f', '#52b788', '#40916c', '#d8f3dc', '#74c69d'],
+    leafStroke: '#1b4332',
+    pondFill: '#a5d8ff',
+    pondStroke: '#74c0fc',
+    particleColor: 'rgba(255, 255, 255, 0.95)',
+    particleKind: 'snow',
+    nightTint: null
+  },
+  night: {
+    id: 'night',
+    name: '✨ 별빛 반딧불 축제',
+    shortName: '별빛 축제',
+    bgColor: '#1e293b',
+    tileA: '#243b4a',
+    tileB: '#1f3342',
+    pathFill: '#475569',
+    pathStroke: '#64748b',
+    fenceColor: '#6d4c41',
+    bushColor: '#1b4332',
+    leafColors: ['#2d6a4f', '#1b4332', '#40916c', '#2d6a4f', '#52b788', '#40916c'],
+    leafStroke: '#081c15',
+    pondFill: '#2563eb',
+    pondStroke: '#60a5fa',
+    particleColor: 'rgba(255, 232, 102, 0.92)',
+    particleKind: 'firefly',
+    nightTint: 'rgba(15, 23, 42, 0.16)'
+  }
+};
+

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CHARACTER_AVATARS, getTreeStage, MAP_CONFIG } from '../../shared/gameConfig.js';
+import { CHARACTER_AVATARS, getTreeStage, MAP_CONFIG, MAP_THEMES } from '../../shared/gameConfig.js';
 
 const AVATAR_MAP = Object.fromEntries(CHARACTER_AVATARS.map((a) => [a.id, a]));
 
@@ -271,27 +271,27 @@ function drawCharacter(ctx, player, isMe, now) {
   ctx.restore();
 }
 
-function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, now) {
+function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
   const { x, y } = MAP_CONFIG.tree;
   const level = treeInfo.current.level;
   const sway = Math.sin(now / 900) * 3;
 
   ctx.save();
 
-  // 무지개/황금 오라 (Lv.4~5)
-  if (level >= 4) {
+  // 무지개/황금 오라 (Lv.4~5 또는 별빛 축제 테마)
+  if (level >= 4 || theme.id === 'night') {
     const grad = ctx.createRadialGradient(x, y - 35, 30, x, y - 35, 165 + Math.sin(now / 500) * 10);
     if (level >= 5) {
       grad.addColorStop(0, 'rgba(255, 224, 102, 0.45)');
       grad.addColorStop(0.5, 'rgba(255, 135, 135, 0.22)');
       grad.addColorStop(1, 'rgba(116, 192, 252, 0)');
     } else {
-      grad.addColorStop(0, 'rgba(255, 212, 59, 0.35)');
+      grad.addColorStop(0, 'rgba(255, 224, 102, 0.38)');
       grad.addColorStop(1, 'rgba(255, 212, 59, 0)');
     }
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(x, y - 35, 170, 0, Math.PI * 2);
+    ctx.arc(x, y - 35, 175, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -327,26 +327,35 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, now) {
   ctx.textAlign = 'center';
   ctx.fillText('♥', x + 4, y + 22);
 
-  // 수관(나뭇잎 구름) - 레벨에 따라 점점 풍성해짐
+  // 수관(나뭇잎 구름) - 레벨 & 계절 테마 반영
   const scale = 0.82 + level * 0.08;
+  const lc = theme.leafColors || ['#40c057', '#37b24d', '#51cf66', '#40c057', '#69db7c', '#51cf66'];
   const leafClusters = [
-    { dx: -56, dy: -46, r: 52, color: '#40c057' },
-    { dx: 56, dy: -46, r: 52, color: '#37b24d' },
-    { dx: -36, dy: -92, r: 54, color: '#51cf66' },
-    { dx: 36, dy: -92, r: 54, color: '#40c057' },
-    { dx: 0, dy: -115, r: 58, color: '#69db7c' },
-    { dx: 0, dy: -62, r: 66, color: '#51cf66' }
+    { dx: -56, dy: -46, r: 52, color: lc[0] },
+    { dx: 56, dy: -46, r: 52, color: lc[1] },
+    { dx: -36, dy: -92, r: 54, color: lc[2] },
+    { dx: 36, dy: -92, r: 54, color: lc[3] },
+    { dx: 0, dy: -115, r: 58, color: lc[4] },
+    { dx: 0, dy: -62, r: 66, color: lc[5] }
   ];
 
   leafClusters.forEach((c) => {
     ctx.fillStyle = c.color;
-    ctx.strokeStyle = '#2b8a3e';
+    ctx.strokeStyle = theme.leafStroke || '#2b8a3e';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(x + c.dx * scale + sway * 0.6, y + c.dy * scale, c.r * scale, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   });
+
+  // 겨울 눈 모자 장식
+  if (theme.id === 'winter') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.beginPath();
+    ctx.ellipse(x + sway * 0.6, y - 142 * scale, 40 * scale, 16 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // 잎사귀 하이라이트
   ctx.fillStyle = 'rgba(211, 249, 216, 0.35)';
@@ -433,7 +442,7 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, now) {
   ctx.restore();
 }
 
-function drawLandmarks(ctx, now) {
+function drawLandmarks(ctx, theme, now) {
   // 1. 서쪽: 따뜻한 우체통
   const mb = MAP_CONFIG.mailbox;
   ctx.save();
@@ -473,8 +482,8 @@ function drawLandmarks(ctx, now) {
   // 2. 동쪽: 소원 연못
   const pond = MAP_CONFIG.pond;
   ctx.save();
-  ctx.fillStyle = '#74c0fc';
-  ctx.strokeStyle = '#339af0';
+  ctx.fillStyle = theme.pondFill || '#74c0fc';
+  ctx.strokeStyle = theme.pondStroke || '#339af0';
   ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.ellipse(pond.x, pond.y, 82, 52, 0, 0, Math.PI * 2);
@@ -536,6 +545,7 @@ function drawLandmarks(ctx, now) {
 export default function AppleTreeMap({
   myNumber,
   myAvatar,
+  themeId = 'spring',
   players,
   classPoints,
   publicFruits,
@@ -555,12 +565,14 @@ export default function AppleTreeMap({
   const playersRef = useRef(players);
   const fruitsRef = useRef(publicFruits);
   const pointsRef = useRef(classPoints);
+  const themeRef = useRef(MAP_THEMES[themeId] || MAP_THEMES.spring);
   const particlesRef = useRef([]);
   const [nearbyPrompt, setNearbyPrompt] = useState(null);
 
   playersRef.current = players;
   fruitsRef.current = publicFruits;
   pointsRef.current = classPoints;
+  themeRef.current = MAP_THEMES[themeId] || MAP_THEMES.spring;
 
   // 초기 내 위치 동기화 (서버 스폰 위치 반영)
   useEffect(() => {
@@ -575,8 +587,15 @@ export default function AppleTreeMap({
   useEffect(() => {
     if (!effects || effects.length === 0) return;
     const latest = effects[effects.length - 1];
-    const icon = latest.kind === 'happiness' ? '💛' : latest.kind === 'reconcile' ? '🤝' : '🍎';
-    const count = latest.levelUp ? 36 : 14;
+    const icon =
+      latest.kind === 'gift'
+        ? '🎁'
+        : latest.kind === 'happiness'
+          ? '💛'
+          : latest.kind === 'reconcile'
+            ? '🤝'
+            : '🍎';
+    const count = latest.levelUp || latest.kind === 'gift' ? 32 : 14;
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + Math.random() * 0.4;
       const speed = 1.5 + Math.random() * 3.5;
@@ -585,7 +604,7 @@ export default function AppleTreeMap({
         y: MAP_CONFIG.tree.y - 40 + (Math.random() - 0.5) * 40,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed - 1.5,
-        icon: latest.levelUp && i % 3 === 0 ? '🌸' : icon,
+        icon: latest.kind === 'gift' && i % 2 === 0 ? '⭐' : latest.levelUp && i % 3 === 0 ? '🌸' : icon,
         life: 1,
         decay: 0.012 + Math.random() * 0.008
       });
@@ -778,26 +797,28 @@ export default function AppleTreeMap({
       const offsetX = cw > MAP_CONFIG.width ? (cw - MAP_CONFIG.width) / 2 : -camX;
       const offsetY = ch > MAP_CONFIG.height ? (ch - MAP_CONFIG.height) / 2 : -camY;
 
+      const theme = themeRef.current;
+
       // 배경 채우기
-      ctx.fillStyle = '#a9e34b';
+      ctx.fillStyle = theme.bgColor;
       ctx.fillRect(0, 0, cw, ch);
 
       ctx.save();
       ctx.translate(offsetX, offsetY);
 
-      // 3. 풀밭 타일 & 부드러운 체크 무늬
+      // 3. 풀밭/눈밭/단풍/밤하늘 타일
       const tile = 70;
       for (let gx = 0; gx < MAP_CONFIG.width; gx += tile) {
         for (let gy = 0; gy < MAP_CONFIG.height; gy += tile) {
           const isAlt = ((gx / tile + gy / tile) % 2) === 0;
-          ctx.fillStyle = isAlt ? '#b2f2bb' : '#a3e9a4';
+          ctx.fillStyle = isAlt ? theme.tileA : theme.tileB;
           ctx.fillRect(gx, gy, tile, tile);
         }
       }
 
       // 광장 돌길 (중앙 원형 + 십자 산책로)
-      ctx.fillStyle = '#f8f0dc';
-      ctx.strokeStyle = '#e5d5b5';
+      ctx.fillStyle = theme.pathFill;
+      ctx.strokeStyle = theme.pathStroke;
       ctx.lineWidth = 4;
       // 가로 길
       drawRoundedRect(ctx, 220, MAP_CONFIG.tree.y + 42, 940, 62, 30);
@@ -814,18 +835,18 @@ export default function AppleTreeMap({
       ctx.stroke();
 
       // 외곽 나무 울타리
-      ctx.strokeStyle = '#b07d4f';
+      ctx.strokeStyle = theme.fenceColor;
       ctx.lineWidth = 6;
       drawRoundedRect(ctx, 26, 26, MAP_CONFIG.width - 52, MAP_CONFIG.height - 52, 24);
       ctx.stroke();
 
-      // 꽃밭
+      // 꽃밭 (겨울엔 눈꽃, 밤엔 은은한 꽃)
       DECOR.flowers.forEach((f) => {
-        ctx.fillStyle = f.color;
+        ctx.fillStyle = theme.id === 'winter' ? '#ffffff' : f.color;
         ctx.beginPath();
         ctx.arc(f.x, f.y, f.size, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#fff9db';
+        ctx.fillStyle = theme.id === 'winter' ? '#d0ebff' : '#fff9db';
         ctx.beginPath();
         ctx.arc(f.x, f.y, f.size * 0.42, 0, Math.PI * 2);
         ctx.fill();
@@ -833,7 +854,7 @@ export default function AppleTreeMap({
 
       // 외곽 덤불
       DECOR.bushes.forEach((b) => {
-        ctx.fillStyle = '#37b24d';
+        ctx.fillStyle = theme.bushColor;
         ctx.beginPath();
         ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
         ctx.arc(b.x - b.r * 0.65, b.y + 6, b.r * 0.72, 0, Math.PI * 2);
@@ -852,9 +873,9 @@ export default function AppleTreeMap({
       }
 
       // 랜드마크 (우체통, 연못, 벤치)
-      drawLandmarks(ctx, now);
+      drawLandmarks(ctx, theme, now);
 
-      // 4. Y-정렬로 사과나무와 캐릭터 그리기 (자연스러운 원근감!)
+      // 4. Y-정렬로 사과나무와 캐릭터 그리기
       const totalPts = (pointsRef.current?.applePoints || 0) + (pointsRef.current?.happinessPoints || 0);
       const treeInfo = getTreeStage(totalPts);
 
@@ -870,7 +891,6 @@ export default function AppleTreeMap({
         };
       });
 
-      // 내 캐릭터가 아직 서버 리스트에 없다면 로컬로 표시
       if (!renderList.some((r) => r.isMe)) {
         renderList.push({
           kind: 'player',
@@ -892,20 +912,40 @@ export default function AppleTreeMap({
 
       for (const item of renderList) {
         if (item.kind === 'tree') {
-          drawSymbolicAppleTree(ctx, treeInfo, fruitsRef.current || [], now);
+          drawSymbolicAppleTree(ctx, treeInfo, fruitsRef.current || [], theme, now);
         } else {
           drawCharacter(ctx, item.data, item.isMe, now);
         }
       }
 
-      // 5. 떠다니는 꽃잎 & 축하 파티클
-      ctx.fillStyle = 'rgba(255, 222, 235, 0.75)';
-      petals.forEach((p) => {
-        p.x = (p.x + p.speedX) % MAP_CONFIG.width;
-        p.y = (p.y + p.speedY) % MAP_CONFIG.height;
-        ctx.beginPath();
-        ctx.ellipse(p.x, p.y, p.size, p.size * 0.6, now / 800, 0, Math.PI * 2);
-        ctx.fill();
+      // 5. 계절별 환경 파티클 (벚꽃잎 / 낙엽 / 눈송이 / 반딧불이)
+      petals.forEach((p, idx) => {
+        if (theme.particleKind === 'firefly') {
+          p.x = (p.x + Math.sin(now / 900 + idx) * 0.5 + MAP_CONFIG.width) % MAP_CONFIG.width;
+          p.y = (p.y + Math.cos(now / 1100 + idx) * 0.4 + MAP_CONFIG.height) % MAP_CONFIG.height;
+          const glow = 0.4 + 0.6 * Math.abs(Math.sin(now / 500 + idx));
+          ctx.save();
+          ctx.globalAlpha = glow;
+          ctx.fillStyle = theme.particleColor;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * 0.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else if (theme.particleKind === 'snow') {
+          p.x = (p.x + Math.sin(now / 700 + idx) * 0.35 + MAP_CONFIG.width) % MAP_CONFIG.width;
+          p.y = (p.y + p.speedY * 2.2) % MAP_CONFIG.height;
+          ctx.fillStyle = theme.particleColor;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * 0.75, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          p.x = (p.x + p.speedX) % MAP_CONFIG.width;
+          p.y = (p.y + p.speedY) % MAP_CONFIG.height;
+          ctx.fillStyle = theme.particleColor;
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y, p.size, p.size * 0.6, now / 800 + idx, 0, Math.PI * 2);
+          ctx.fill();
+        }
       });
 
       for (let i = particlesRef.current.length - 1; i >= 0; i--) {

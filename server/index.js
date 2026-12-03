@@ -45,6 +45,7 @@ const app = createExpressApp({
     io?.to(`class:${upper}`).emit('class:state-changed', {
       classPoints: classroom.classPoints,
       frozen: classroom.frozen,
+      theme: classroom.theme || 'spring',
       customBadWords: classroom.customBadWords
     });
     emitTeacherUpdate(upper);
@@ -66,6 +67,9 @@ const app = createExpressApp({
   },
   onEmoteBroadcast: (code, payload) => {
     io?.to(`class:${String(code).toUpperCase()}`).emit('player:emote', payload);
+  },
+  onTeacherGift: (code, gift) => {
+    io?.to(`class:${String(code).toUpperCase()}`).emit('teacher:gift', gift);
   }
 });
 

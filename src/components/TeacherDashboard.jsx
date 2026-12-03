@@ -18,9 +18,14 @@ import {
   KeyRound,
   BellRing,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Gift,
+  Palette,
+  Download,
+  Printer
 } from 'lucide-react';
-import { EMOTION_TEMPLATES, getTreeStage } from '../../shared/gameConfig.js';
+import { EMOTION_TEMPLATES, getTreeStage, MAP_THEMES } from '../../shared/gameConfig.js';
+import { downloadClassReportPng, openPrintableReport } from '../utils/cardExporter.js';
 
 function formatTime(iso) {
   if (!iso) return '-';
@@ -31,10 +36,18 @@ function formatTime(iso) {
 export default function TeacherDashboard({ session, onExit }) {
   const { code, teacherPin } = session;
   const [data, setData] = useState(session.initialData);
-  const [activeTab, setActiveTab] = useState('feed'); // 'feed' | 'safety' | 'roster' | 'share'
+  const [activeTab, setActiveTab] = useState('feed'); // 'feed' | 'safety' | 'roster' | 'gift' | 'share'
   const [msgFilter, setMsgFilter] = useState('all'); // 'all' | 'thanks' | 'apology' | 'upset'
   const [newWord, setNewWord] = useState('');
   const [liveAlert, setLiveAlert] = useState(null);
+  const [teacherNotice, setTeacherNotice] = useState('');
+
+  // 교사 칭찬 포인트 선물 폼
+  const [giftTarget, setGiftTarget] = useState('all');
+  const [giftType, setGiftType] = useState('happiness');
+  const [giftAmount, setGiftAmount] = useState(15);
+  const [giftMessage, setGiftMessage] = useState('따뜻한 말로 친구를 배려해 주어 정말 고마워요! 💛');
+  const [sendingGift, setSendingGift] = useState(false);
 
   const authHeaders = {
     'Content-Type': 'application/json',
@@ -144,6 +157,67 @@ export default function TeacherDashboard({ session, onExit }) {
     postAction('bad-words', { words: nextWords });
   };
 
+  const showTeacherNotice = (msg) => {
+    setTeacherNotice(msg);
+    setTimeout(() => setTeacherNotice(''), 3500);
+  };
+
+  const handleThemeChange = async (themeId) => {
+    await postAction('theme', { theme: themeId });
+    showTeacherNotice(`🎨 우리 반 사과나무 광장 테마가 "${MAP_THEMES[themeId]?.name}"(으)로 변경되었어요!`);
+  };
+
+  const handleSendGift = async (e) => {
+    e.preventDefault();
+    setSendingGift(true);
+    try {
+      const res = await fetch(`/api/teacher/${code}/gift`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          targetNumber: giftTarget === 'all' ? 'all' : Number(giftTarget),
+          pointType: giftType,
+          amount: Number(giftAmount),
+          message: giftMessage.trim()
+        })
+      });
+      if (res.ok) {
+        const result = await res.json();
+        if (result.dashboard) setData(result.dashboard);
+        showTeacherNotice(
+          `🎁 ${giftTarget === 'all' ? '학급 전체' : `${giftTarget}번 학생`}에게 ${
+            giftType === 'apple' ? '🍎 사과' : '💛 행복'
+          } 포인트 +${giftAmount}점을 선물했어요!`
+        );
+      }
+    } finally {
+      setSendingGift(false);
+    }
+  };
+
+  const handlePrintClassPdf = () => {
+    const messages = data?.messages || [];
+    const activeCount = (data?.studentRoster || []).filter((s) => s.sentCount > 0 || s.receivedCount > 0).length;
+    openPrintableReport({
+      title: `🌳 ${data?.name || '우리 반'} 학기말 AppleTree 활동 보고서`,
+      subtitle: `학급 코드: ${code} · 나무 성장 단계: Lv.${treeStage.current.level} ${treeStage.current.name} (🍎 ${classPoints.applePoints} · 💛 ${classPoints.happinessPoints})`,
+      stats: [
+        { label: '👥 참여 학생', value: `${activeCount} / ${data?.studentCount || 0}명` },
+        { label: '💛 고마움 편지', value: `${stats.thanksCount}건` },
+        { label: '🤝 화해 완료', value: `${stats.reconciledCount} / ${stats.appleMsgCount}건` },
+        { label: '🛡️ 비속어 자동 차단', value: `${stats.warningCount}건` }
+      ],
+      highlights: messages
+        .filter((m) => m.isPublic && !m.hiddenByTeacher)
+        .slice(0, 6)
+        .map((m) => ({
+          head: `💛 ${m.fromNumber}번 → ${m.toNumber}번 (${m.tag || '고마운 마음'})`,
+          body: m.content
+        })),
+      footerNote: '🔒 학생 실명 등 개인정보가 포함되지 않은 학급 번호 기반 AppleTree 학기말 리포트'
+    });
+  };
+
   const classPoints = data?.classPoints || { applePoints: 0, happinessPoints: 0 };
   const totalPts = classPoints.applePoints + classPoints.happinessPoints;
   const treeStage = getTreeStage(totalPts);
@@ -183,6 +257,18 @@ export default function TeacherDashboard({ session, onExit }) {
 
         <div className="teacher-header-actions">
           <button
+            className="secondary-btn small"
+            onClick={() => {
+              downloadClassReportPng(data);
+              showTeacherNotice('📸 우리 반 활동 리포트 이미지(PNG)를 저장했어요!');
+            }}
+          >
+            <Download size={15} /> 리포트 PNG
+          </button>
+          <button className="secondary-btn small" onClick={handlePrintClassPdf}>
+            <Printer size={15} /> PDF 인쇄
+          </button>
+          <button
             className={`freeze-btn ${data?.frozen ? 'frozen' : ''}`}
             onClick={handleToggleFreeze}
           >
@@ -201,6 +287,8 @@ export default function TeacherDashboard({ session, onExit }) {
           </button>
         </div>
       </header>
+
+      {teacherNotice && <div className="teacher-notice-bar">{teacherNotice}</div>}
 
       {/* 실시간 비속어 경고 팝업 배너 */}
       {liveAlert && (
@@ -291,6 +379,9 @@ export default function TeacherDashboard({ session, onExit }) {
       <nav className="teacher-tabs">
         <button className={activeTab === 'feed' ? 'active' : ''} onClick={() => setActiveTab('feed')}>
           💬 실시간 소통 모니터링 ({stats.totalMessages})
+        </button>
+        <button className={activeTab === 'gift' ? 'active' : ''} onClick={() => setActiveTab('gift')}>
+          <Gift size={15} /> 칭찬 선물 & 반 테마 꾸미기
         </button>
         <button className={activeTab === 'safety' ? 'active' : ''} onClick={() => setActiveTab('safety')}>
           🚨 비속어 경고 & 금지어 관리 ({stats.warningCount})
@@ -534,6 +625,15 @@ export default function TeacherDashboard({ session, onExit }) {
                       <td>
                         <div className="roster-actions">
                           <button
+                            className="ghost-small-btn gift-quick"
+                            onClick={() => {
+                              setGiftTarget(String(st.number));
+                              setActiveTab('gift');
+                            }}
+                          >
+                            <Gift size={14} /> 선물
+                          </button>
+                          <button
                             className={`ghost-small-btn ${st.muted ? 'unmute' : 'mute'}`}
                             onClick={() => handleToggleMute(st.number, st.muted)}
                           >
@@ -564,6 +664,168 @@ export default function TeacherDashboard({ session, onExit }) {
               </table>
             </div>
           </section>
+        )}
+
+        {/* 2.5 칭찬 포인트 선물 & 반별 배경 테마 꾸미기 */}
+        {activeTab === 'gift' && (
+          <div className="teacher-two-col">
+            <section className="panel-card">
+              <div className="panel-head">
+                <h3>🎁 교사 칭찬 포인트 선물하기</h3>
+              </div>
+              <p className="muted-text" style={{ marginBottom: 14 }}>
+                용기 있게 사과한 학생, 소외되어 관심이 필요한 학생, 또는 학급 전체에게 선생님의 응원 메시지와 보너스 포인트를 선물해 보세요!
+              </p>
+
+              <form onSubmit={handleSendGift} className="entry-form">
+                <div className="form-row-2">
+                  <label className="field">
+                    <span>선물 받을 대상</span>
+                    <select value={giftTarget} onChange={(e) => setGiftTarget(e.target.value)}>
+                      <option value="all">🌟 우리 반 전체 학생 ({data?.studentCount}명)</option>
+                      {(data?.studentRoster || []).map((st) => (
+                        <option key={st.number} value={String(st.number)}>
+                          {st.number}번 학생 {st.receivedCount === 0 ? '(관심 필요 💛)' : ''} {st.online ? '🟢' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="field">
+                    <span>포인트 종류 & 보너스</span>
+                    <div className="gift-inline-row">
+                      <select value={giftType} onChange={(e) => setGiftType(e.target.value)}>
+                        <option value="happiness">💛 행복 포인트</option>
+                        <option value="apple">🍎 사과 포인트</option>
+                      </select>
+                      <select value={giftAmount} onChange={(e) => setGiftAmount(Number(e.target.value))}>
+                        <option value={10}>+10점</option>
+                        <option value={15}>+15점</option>
+                        <option value={20}>+20점</option>
+                        <option value={30}>+30점</option>
+                      </select>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="nvc-templates">
+                  <span className="nvc-title">✨ 빠른 칭찬 문구</span>
+                  <div className="nvc-chips">
+                    {[
+                      '용기 내어 마음을 전해줘서 정말 멋져요! 선생님이 응원합니다 🍎',
+                      '한 학기 동안 따뜻한 말로 친구들을 웃게 해줘서 고마워요! 💛',
+                      '우리 반 모두가 서로 배려하며 멋진 사과나무를 키웠어요! 최고예요 🌟'
+                    ].map((preset, idx) => (
+                      <button
+                        type="button"
+                        key={idx}
+                        className="nvc-chip"
+                        onClick={() => setGiftMessage(preset)}
+                      >
+                        “{preset}”
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="field">
+                  <span>선생님의 칭찬 메시지</span>
+                  <textarea
+                    rows={3}
+                    value={giftMessage}
+                    onChange={(e) => setGiftMessage(e.target.value)}
+                    maxLength={180}
+                    required
+                  />
+                </label>
+
+                <button type="submit" className="primary-btn large" disabled={sendingGift}>
+                  {sendingGift ? '선물 보내는 중...' : '🎁 칭찬 포인트 선물 보내기'}
+                </button>
+              </form>
+
+              <div className="gift-history-box">
+                <h4>최근 보낸 칭찬 선물 ({data?.teacherGifts?.length || 0})</h4>
+                {(data?.teacherGifts || []).length === 0 ? (
+                  <p className="muted-text">아직 보낸 선물이 없습니다.</p>
+                ) : (
+                  <div className="gift-history-list">
+                    {data.teacherGifts.slice(0, 8).map((g) => (
+                      <div key={g.id} className="gift-history-item">
+                        <div className="gh-top">
+                          <strong>{g.targetNumber === 'all' ? '🌟 학급 전체' : `${g.targetNumber}번 학생`}</strong>
+                          <span className="reconciled-pill">
+                            {g.pointType === 'apple' ? `🍎 +${g.amount}` : `💛 +${g.amount}`}
+                          </span>
+                          <span className="tm-time">{formatTime(g.createdAt)}</span>
+                        </div>
+                        <p>{g.message}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="panel-card">
+              <div className="panel-head">
+                <h3>
+                  <Palette size={18} style={{ verticalAlign: -3, marginRight: 6 }} />
+                  우리 반 사과나무 광장 배경 테마
+                </h3>
+              </div>
+              <p className="muted-text" style={{ marginBottom: 14 }}>
+                테마를 선택하면 접속 중인 모든 학생의 2D 사과나무 광장 배경과 계절 파티클(벚꽃/단풍/눈송이/반딧불이)이 즉시 바뀝니다!
+              </p>
+
+              <div className="theme-picker-grid">
+                {Object.values(MAP_THEMES).map((t) => {
+                  const isActive = (data?.theme || 'spring') === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`theme-option-card ${isActive ? 'active' : ''}`}
+                      onClick={() => handleThemeChange(t.id)}
+                    >
+                      <div
+                        className="theme-preview-swatch"
+                        style={{
+                          background: `linear-gradient(135deg, ${t.tileA} 0%, ${t.bgColor} 55%, ${t.leafColors[0]} 100%)`
+                        }}
+                      />
+                      <div className="theme-card-meta">
+                        <strong>{t.name}</strong>
+                        <span>{isActive ? '✅ 현재 적용 중' : '클릭하여 적용'}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="report-export-card">
+                <h4>📸 학기말 학급 활동 결과 저장</h4>
+                <p className="muted-text">
+                  학급 소통 결과와 대표 고마움 열매를 개인정보 없이 예쁜 카드 이미지(PNG)나 PDF 보고서로 저장해 학부모 안내·학급 앨범에 활용할 수 있어요.
+                </p>
+                <div className="export-btn-row">
+                  <button
+                    type="button"
+                    className="primary-btn small"
+                    onClick={() => {
+                      downloadClassReportPng(data);
+                      showTeacherNotice('📸 학급 활동 리포트 PNG 이미지를 저장했어요!');
+                    }}
+                  >
+                    <Download size={15} /> 이미지(PNG) 다운로드
+                  </button>
+                  <button type="button" className="secondary-btn small" onClick={handlePrintClassPdf}>
+                    <Printer size={15} /> PDF / 인쇄 보고서
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
         )}
 
         {/* 4. 학급 코드 칠판/프로젝터 공유 화면 */}

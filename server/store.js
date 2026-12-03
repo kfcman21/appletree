@@ -56,9 +56,20 @@ function createSeedData() {
     name: '5학년 2반 사과나무 (체험용)',
     teacherPin: '1234',
     studentCount: 25,
+    theme: 'spring',
     frozen: false,
     customBadWords: [],
     mutedStudents: {},
+    teacherGifts: [
+      {
+        id: 'gift_seed_1',
+        targetNumber: 'all',
+        pointType: 'happiness',
+        amount: 10,
+        message: '한 학기 동안 서로 배려하며 멋진 우리 반이 되어줘서 고마워요! 💛',
+        createdAt: new Date(now - 3600_000 * 3).toISOString()
+      }
+    ],
     createdAt: new Date(now - 3600_000 * 5).toISOString(),
     classPoints: {
       applePoints: 45,
@@ -225,9 +236,11 @@ class Store {
       name: String(name || '우리 반 사과나무').trim().slice(0, 40),
       teacherPin: String(teacherPin || '1234').trim().slice(0, 12),
       studentCount: Math.max(5, Math.min(50, Number(studentCount) || 25)),
+      theme: 'spring',
       frozen: false,
       customBadWords: [],
       mutedStudents: {},
+      teacherGifts: [],
       createdAt: new Date().toISOString(),
       classPoints: { applePoints: 0, happinessPoints: 0 },
       students: {},
@@ -435,6 +448,66 @@ class Store {
     return msg;
   }
 
+  setTheme(code, theme) {
+    const classroom = this.getClassroom(code);
+    if (!classroom) return null;
+    const allowed = ['spring', 'autumn', 'winter', 'night'];
+    if (!allowed.includes(theme)) return null;
+    classroom.theme = theme;
+    this.save();
+    return classroom;
+  }
+
+  sendTeacherGift(code, { targetNumber, pointType, amount, message }) {
+    const classroom = this.getClassroom(code);
+    if (!classroom) return null;
+    if (!Array.isArray(classroom.teacherGifts)) classroom.teacherGifts = [];
+
+    const pts = Math.max(5, Math.min(50, Number(amount) || 10));
+    const kind = pointType === 'apple' ? 'apple' : 'happiness';
+    const isAll = targetNumber === 'all';
+    const targetNum = isAll ? 'all' : Number(targetNumber);
+
+    if (!isAll && (!Number.isInteger(targetNum) || targetNum < 1 || targetNum > classroom.studentCount)) {
+      return null;
+    }
+
+    if (isAll) {
+      for (let n = 1; n <= classroom.studentCount; n++) {
+        const st = ensureStudentRecord(classroom, n);
+        if (kind === 'apple') st.applePoints += pts;
+        else st.happinessPoints += pts;
+      }
+      if (kind === 'apple') classroom.classPoints.applePoints += pts * 2;
+      else classroom.classPoints.happinessPoints += pts * 2;
+    } else {
+      const st = ensureStudentRecord(classroom, targetNum);
+      if (kind === 'apple') {
+        st.applePoints += pts;
+        classroom.classPoints.applePoints += pts;
+      } else {
+        st.happinessPoints += pts;
+        classroom.classPoints.happinessPoints += pts;
+      }
+    }
+
+    const gift = {
+      id: createId('gift'),
+      targetNumber: targetNum,
+      pointType: kind,
+      amount: pts,
+      message: String(message || '선생님이 보내는 따뜻한 칭찬 선물이에요! 🎁').trim().slice(0, 180),
+      createdAt: new Date().toISOString()
+    };
+
+    classroom.teacherGifts.unshift(gift);
+    if (classroom.teacherGifts.length > 100) {
+      classroom.teacherGifts = classroom.teacherGifts.slice(0, 100);
+    }
+    this.save();
+    return { gift, classroom };
+  }
+
   getStudentView(code, studentNumber) {
     const classroom = this.getClassroom(code);
     if (!classroom) return null;
@@ -463,10 +536,15 @@ class Store {
       (m) => !m.hiddenByTeacher && Number(m.fromNumber) === num
     );
 
+    const myTeacherGifts = (classroom.teacherGifts || []).filter(
+      (g) => g.targetNumber === 'all' || Number(g.targetNumber) === num
+    );
+
     return {
       code: classroom.code,
       name: classroom.name,
       studentCount: classroom.studentCount,
+      theme: classroom.theme || 'spring',
       frozen: classroom.frozen,
       customBadWords: classroom.customBadWords,
       isMuted: Boolean(classroom.mutedStudents[String(num)]),
@@ -475,6 +553,7 @@ class Store {
       publicFruits,
       inbox,
       outbox,
+      teacherGifts: myTeacherGifts,
       recentChats: classroom.chatLogs.slice(0, 30).reverse()
     };
   }
@@ -507,6 +586,7 @@ class Store {
       code: classroom.code,
       name: classroom.name,
       studentCount: classroom.studentCount,
+      theme: classroom.theme || 'spring',
       frozen: classroom.frozen,
       customBadWords: classroom.customBadWords,
       classPoints: classroom.classPoints,
@@ -514,7 +594,8 @@ class Store {
       studentRoster,
       messages: classroom.messages,
       chatLogs: classroom.chatLogs,
-      warnings: classroom.warnings
+      warnings: classroom.warnings,
+      teacherGifts: classroom.teacherGifts || []
     };
   }
 }

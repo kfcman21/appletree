@@ -13,7 +13,10 @@ import {
   CheckCircle2,
   X,
   MessageCircle,
-  Lock
+  Lock,
+  Download,
+  Printer,
+  Gift
 } from 'lucide-react';
 import AppleTreeMap from './AppleTreeMap.jsx';
 import {
@@ -21,9 +24,11 @@ import {
   EMOTION_TEMPLATES,
   getStudentBadges,
   getTreeStage,
+  MAP_THEMES,
   QUICK_EMOTES
 } from '../../shared/gameConfig.js';
 import { checkProfanity } from '../../shared/profanityFilter.js';
+import { downloadStudentCardPng, openPrintableReport } from '../utils/cardExporter.js';
 
 export default function StudentWorld({ session, onExit }) {
   const { code, studentNumber } = session;
@@ -48,13 +53,15 @@ export default function StudentWorld({ session, onExit }) {
   const [mailTab, setMailTab] = useState('inbox');
   const [replyDrafts, setReplyDrafts] = useState({});
 
-  // 비속어 경고 팝업
+  // 비속어 경고 팝업 & 선생님 선물 팝업
   const [warningPopup, setWarningPopup] = useState(null);
+  const [giftPopup, setGiftPopup] = useState(null);
 
   const socketRef = useRef(null);
   const socketConnectedRef = useRef(false);
   const latestPosRef = useRef({ x: 700, y: 605, facing: 'down', walking: false });
   const avatarRef = useRef(avatar);
+  const lastGiftIdRef = useRef(session.initialView?.teacherGifts?.[0]?.id || null);
   const chatEndRef = useRef(null);
 
   avatarRef.current = avatar;
@@ -169,6 +176,14 @@ export default function StudentWorld({ session, onExit }) {
       }
     });
 
+    socket.on('teacher:gift', (gift) => {
+      if (gift && (gift.targetNumber === 'all' || Number(gift.targetNumber) === Number(studentNumber))) {
+        lastGiftIdRef.current = gift.id;
+        setGiftPopup(gift);
+        refreshView();
+      }
+    });
+
     // Serverless(Vercel) HTTP Heartbeat 폴백
     const doHeartbeat = async () => {
       if (socketConnectedRef.current) return;
@@ -189,6 +204,11 @@ export default function StudentWorld({ session, onExit }) {
           setView(data.view);
           if (Array.isArray(data.view.recentChats)) {
             setChats(data.view.recentChats);
+          }
+          const newestGift = data.view.teacherGifts?.[0];
+          if (newestGift && newestGift.id !== lastGiftIdRef.current) {
+            lastGiftIdRef.current = newestGift.id;
+            setGiftPopup(newestGift);
           }
         }
       } catch {
@@ -439,6 +459,48 @@ export default function StudentWorld({ session, onExit }) {
 
   const onlineSet = useMemo(() => new Set(players.map((p) => Number(p.studentNumber))), [players]);
 
+  const handleDownloadMyCard = () => {
+    downloadStudentCardPng({
+      className: view?.name || 'AppleTree',
+      code,
+      studentNumber,
+      avatarObj: currentAvatarObj,
+      me,
+      badges,
+      classPoints,
+      themeId: view?.theme || 'spring',
+      teacherGifts: view?.teacherGifts || []
+    });
+    showToast('📸 내 학기말 활동 카드가 이미지(PNG)로 저장되었어요!');
+  };
+
+  const handlePrintMyCard = () => {
+    openPrintableReport({
+      title: `${currentAvatarObj.emoji} ${studentNumber}번 친구의 학기말 마음 성장 카드`,
+      subtitle: `${view?.name || 'AppleTree'} (${code}) · 우리 반 사과나무 Lv.${treeStage.current.level} ${treeStage.current.name}`,
+      stats: [
+        { label: '🍎 내 사과 포인트', value: `${me.applePoints}점` },
+        { label: '💛 내 행복 포인트', value: `${me.happinessPoints}점` },
+        { label: '💌 친구에게 보낸 마음', value: `${me.sentCount || 0}건` },
+        { label: '🤝 따뜻한 화해 성공', value: `${me.reconciledCount || 0}회` }
+      ],
+      highlights: [
+        ...(badges.length > 0
+          ? [{ head: '🏅 획득한 배지', body: badges.map((b) => `${b.icon} ${b.label}`).join(' · ') }]
+          : []),
+        ...(view?.teacherGifts || []).slice(0, 2).map((g) => ({
+          head: `🎁 선생님의 응원 선물 (${g.pointType === 'apple' ? '🍎 사과' : '💛 행복'} +${g.amount})`,
+          body: g.message
+        })),
+        ...(view?.inbox || [])
+          .filter((m) => m.type === 'thanks')
+          .slice(0, 2)
+          .map((m) => ({ head: `💛 ${m.fromNumber}번 친구의 고마움`, body: m.content }))
+      ],
+      footerNote: '🔒 개인정보 없이 학급 코드와 학생 번호로 기록된 AppleTree 학기말 활동 카드'
+    });
+  };
+
   return (
     <div className="student-world">
       {/* 상단 HUD */}
@@ -512,6 +574,7 @@ export default function StudentWorld({ session, onExit }) {
           <AppleTreeMap
             myNumber={studentNumber}
             myAvatar={avatar}
+            themeId={view?.theme || 'spring'}
             players={players}
             classPoints={classPoints}
             publicFruits={view?.publicFruits || []}
@@ -538,7 +601,7 @@ export default function StudentWorld({ session, onExit }) {
               🌳 사과나무 열매 ({view?.publicFruits?.length || 0})
             </button>
             <button className="dock-btn badge-btn" onClick={() => setActiveModal('badges')}>
-              <Award size={16} /> 배지 ({badges.length})
+              <Award size={16} /> 배지·카드 ({badges.length})
             </button>
           </div>
         </div>
@@ -757,8 +820,35 @@ export default function StudentWorld({ session, onExit }) {
               >
                 보낸 마음 ({view?.outbox?.length || 0})
               </button>
+              <button
+                className={`sub-tab ${mailTab === 'gifts' ? 'active' : ''}`}
+                onClick={() => setMailTab('gifts')}
+              >
+                🎁 선생님 선물 ({view?.teacherGifts?.length || 0})
+              </button>
             </div>
 
+            {mailTab === 'gifts' ? (
+              <div className="mail-list">
+                {(view?.teacherGifts || []).length === 0 ? (
+                  <div className="empty-state">아직 받은 선생님 칭찬 선물이 없어요.</div>
+                ) : (
+                  view.teacherGifts.map((g) => (
+                    <div key={g.id} className="mail-card gift-card">
+                      <div className="mail-card-top">
+                        <span className="type-pill type-gift">
+                          🎁 {g.targetNumber === 'all' ? '우리 반 전체 선물' : '선생님의 특별 칭찬'}
+                        </span>
+                        <span className="reconciled-pill">
+                          {g.pointType === 'apple' ? `🍎 사과 +${g.amount}` : `💛 행복 +${g.amount}`}
+                        </span>
+                      </div>
+                      <p className="mail-content">{g.message}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : (
             <div className="mail-list">
               {(mailTab === 'inbox' ? view?.inbox : view?.outbox)?.length === 0 ? (
                 <div className="empty-state">
@@ -813,6 +903,7 @@ export default function StudentWorld({ session, onExit }) {
                 ))
               )}
             </div>
+            )}
           </div>
         </div>
       )}
@@ -919,6 +1010,21 @@ export default function StudentWorld({ session, onExit }) {
             </div>
 
             <div className="badge-section">
+              <h4>📸 학기말 활동 결과 카드 저장</h4>
+              <p className="muted-text" style={{ marginBottom: 10 }}>
+                이번 학기 나의 사과·행복 포인트와 배지를 예쁜 카드로 간직할 수 있어요!
+              </p>
+              <div className="export-btn-row">
+                <button className="primary-btn small" onClick={handleDownloadMyCard}>
+                  <Download size={15} /> 이미지(PNG) 저장
+                </button>
+                <button className="secondary-btn small" onClick={handlePrintMyCard}>
+                  <Printer size={15} /> PDF / 인쇄하기
+                </button>
+              </div>
+            </div>
+
+            <div className="badge-section">
               <h4>캐릭터 바꾸기</h4>
               <div className="avatar-picker-grid">
                 {CHARACTER_AVATARS.map((c) => (
@@ -963,6 +1069,27 @@ export default function StudentWorld({ session, onExit }) {
                 </button>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 선생님 칭찬 선물 축하 모달 ---------- */}
+      {giftPopup && (
+        <div className="modal-backdrop" onClick={() => setGiftPopup(null)}>
+          <div className="modal-card gift-popup-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="gift-icon-ring">
+              <Gift size={34} />
+            </div>
+            <h3>🎉 선생님의 칭찬 선물이 도착했어요!</h3>
+            <div className="gift-points-badge">
+              {giftPopup.pointType === 'apple'
+                ? `🍎 사과 포인트 +${giftPopup.amount}점`
+                : `💛 행복 포인트 +${giftPopup.amount}점`}
+            </div>
+            <p className="gift-message-quote">“{giftPopup.message}”</p>
+            <button className="primary-btn large" onClick={() => setGiftPopup(null)}>
+              감사히 받을게요! ✨
+            </button>
           </div>
         </div>
       )}

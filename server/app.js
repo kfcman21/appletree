@@ -58,7 +58,8 @@ export function createExpressApp(hooks = {}) {
     onTeacherWarning = () => {},
     onStudentModeration = () => {},
     onChatBroadcast = () => {},
-    onEmoteBroadcast = () => {}
+    onEmoteBroadcast = () => {},
+    onTeacherGift = () => {}
   } = hooks;
 
   const app = express();
@@ -447,6 +448,44 @@ export function createExpressApp(hooks = {}) {
     onMessagesRefresh(classroom.code, { moderated: true });
     onTeacherUpdate(classroom.code);
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+  });
+
+  app.post('/api/teacher/:code/theme', (req, res) => {
+    const classroom = verifyTeacher(req, res);
+    if (!classroom) return;
+    const updated = store.setTheme(classroom.code, req.body?.theme);
+    if (!updated) return res.status(400).json({ error: '지원하지 않는 테마입니다.' });
+    onClassStateChanged(classroom.code);
+    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+  });
+
+  app.post('/api/teacher/:code/gift', (req, res) => {
+    const classroom = verifyTeacher(req, res);
+    if (!classroom) return;
+    const { targetNumber, pointType, amount, message } = req.body || {};
+
+    const beforeTotal = classroom.classPoints.applePoints + classroom.classPoints.happinessPoints;
+    const beforeStage = getTreeStage(beforeTotal).current.level;
+
+    const result = store.sendTeacherGift(classroom.code, { targetNumber, pointType, amount, message });
+    if (!result) return res.status(400).json({ error: '올바른 선물 대상을 선택해 주세요.' });
+
+    const afterTotal = result.classroom.classPoints.applePoints + result.classroom.classPoints.happinessPoints;
+    const afterStage = getTreeStage(afterTotal).current.level;
+
+    onMapEffect(classroom.code, {
+      kind: 'gift',
+      targetNumber: result.gift.targetNumber,
+      levelUp: afterStage > beforeStage ? getTreeStage(afterTotal).current : null
+    });
+    onTeacherGift(classroom.code, result.gift);
+    onClassStateChanged(classroom.code);
+
+    res.status(201).json({
+      ok: true,
+      gift: result.gift,
+      dashboard: store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code))
+    });
   });
 
   return app;
