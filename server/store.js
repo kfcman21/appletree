@@ -15,6 +15,44 @@ const KV_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL
 const KV_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
 const KV_TTL_MS = 2000; // 학급당 인메모리 캐시 TTL (동시 2000명 시 Redis 과부하 방지)
 const MAX_CACHED_CLASSES = 500;
+const TEACHERS_FILE = path.join(DATA_DIR, '_teachers_registry.json');
+const TOKEN_SECRET = process.env.TEACHER_TOKEN_SECRET || 'appletree-teacher-hmac-secret-2026';
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(String(password), salt, 32).toString('hex');
+  return { salt, hash };
+}
+
+function verifyPassword(password, salt, expectedHash) {
+  try {
+    const actual = crypto.scryptSync(String(password), salt, 32).toString('hex');
+    return crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expectedHash, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+export function createTeacherToken(username) {
+  const payload = Buffer.from(
+    JSON.stringify({ u: username, exp: Date.now() + 1000 * 60 * 60 * 24 * 7 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyTeacherToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  if (sig !== expected) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+    if (!parsed?.u || Date.now() > parsed.exp) return null;
+    return parsed.u;
+  } catch {
+    return null;
+  }
+}
 
 function createId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -57,6 +95,7 @@ function createDemoClassroom() {
   return {
     code: 'APPLE1',
     name: '5학년 2반 사과나무 (체험용)',
+    ownerUsername: 'demo',
     teacherPin: '1234',
     studentCount: 25,
     theme: 'spring',
@@ -146,10 +185,27 @@ function safeCode(code) {
 class ShardedStore {
   constructor() {
     this.classrooms = new Map(); // code -> classroom
+    this.teachers = new Map(); // username(lower) -> teacher account
+    this.teachersLoadedAt = 0;
     this.kvLoadedAt = new Map(); // code -> timestamp
     this.dirtyTimers = new Map(); // code -> timeout
     this.inflightKv = new Map(); // code -> Promise (stampede 방지)
     this.initLocalDir();
+  }
+
+  seedDemoTeacher() {
+    if (!this.teachers.has('demo')) {
+      const { salt, hash } = hashPassword('1234');
+      this.teachers.set('demo', {
+        username: 'demo',
+        displayName: '체험 선생님',
+        schoolName: '사과나무 초등학교',
+        passwordHash: hash,
+        salt,
+        classCodes: ['APPLE1'],
+        createdAt: new Date().toISOString()
+      });
+    }
   }
 
   hasRemoteKV() {
@@ -162,7 +218,7 @@ class ShardedStore {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       // 기존 샤드 파일 로드
-      const files = fs.readdirSync(DATA_DIR).filter((f) => f.endsWith('.json'));
+      const files = fs.readdirSync(DATA_DIR).filter((f) => f.endsWith('.json') && !f.startsWith('_teachers'));
       for (const f of files) {
         try {
           const raw = fs.readFileSync(path.join(DATA_DIR, f), 'utf-8');
@@ -175,12 +231,24 @@ class ShardedStore {
           // ignore malformed shard
         }
       }
+      if (fs.existsSync(TEACHERS_FILE)) {
+        try {
+          const rawT = JSON.parse(fs.readFileSync(TEACHERS_FILE, 'utf-8'));
+          for (const [k, v] of Object.entries(rawT || {})) {
+            this.teachers.set(k, v);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      this.seedDemoTeacher();
       if (!this.classrooms.has('APPLE1')) {
         const demo = createDemoClassroom();
         this.classrooms.set('APPLE1', demo);
         this.schedulePersist('APPLE1');
       }
     } catch {
+      this.seedDemoTeacher();
       this.classrooms.set('APPLE1', createDemoClassroom());
     }
   }
@@ -356,19 +424,22 @@ class ShardedStore {
     return this.classrooms.size;
   }
 
-  createClassroom({ name, studentCount, teacherPin, customCode }) {
+  createClassroom({ name, studentCount, teacherPin, customCode, ownerUsername, theme }) {
     const existing = new Set(this.classrooms.keys());
     let code = customCode ? safeCode(customCode) : '';
     if (!code || code.length < 4 || existing.has(code)) {
       code = generateClassCode(existing);
     }
+    const allowedThemes = ['spring', 'autumn', 'winter', 'night'];
+    const cleanOwner = ownerUsername ? String(ownerUsername).trim().toLowerCase() : null;
     const classroom = {
       code,
       name: String(name || '우리 반 사과나무').trim().slice(0, 40),
+      ownerUsername: cleanOwner,
       teacherPin: String(teacherPin || '1234').trim().slice(0, 12),
       // 최대 200명까지 지원 (소규모 학급~학년 전체 행사방 대응)
       studentCount: Math.max(5, Math.min(200, Number(studentCount) || 25)),
-      theme: 'spring',
+      theme: allowedThemes.includes(theme) ? theme : 'spring',
       version: 1,
       frozen: false,
       customBadWords: [],
@@ -384,7 +455,167 @@ class ShardedStore {
     this.classrooms.set(code, classroom);
     this.evictIfNeeded();
     this.schedulePersist(code, false);
+
+    if (cleanOwner && this.teachers.has(cleanOwner)) {
+      const teacher = this.teachers.get(cleanOwner);
+      if (!Array.isArray(teacher.classCodes)) teacher.classCodes = [];
+      if (!teacher.classCodes.includes(code)) {
+        teacher.classCodes.unshift(code);
+        this.persistTeachers();
+      }
+    }
     return classroom;
+  }
+
+  async ensureTeachersLoaded(force = false) {
+    if (!this.hasRemoteKV()) {
+      this.seedDemoTeacher();
+      return;
+    }
+    if (!force && Date.now() - this.teachersLoadedAt < 2500) return;
+    try {
+      const res = await fetch(`${KV_URL}/get/${encodeURIComponent('appletree:teachers:v1')}`, {
+        headers: { Authorization: `Bearer ${KV_TOKEN}` }
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.result) {
+          const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
+          if (parsed && typeof parsed === 'object') {
+            for (const [k, v] of Object.entries(parsed)) {
+              this.teachers.set(k, v);
+            }
+          }
+        }
+      }
+      this.seedDemoTeacher();
+      this.teachersLoadedAt = Date.now();
+    } catch {
+      this.seedDemoTeacher();
+    }
+  }
+
+  persistTeachers() {
+    const obj = Object.fromEntries(this.teachers.entries());
+    const serialized = JSON.stringify(obj);
+
+    if (this.hasRemoteKV()) {
+      fetch(`${KV_URL}/set/${encodeURIComponent('appletree:teachers:v1')}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${KV_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: serialized
+      }).catch(() => {});
+    }
+
+    fsp
+      .mkdir(DATA_DIR, { recursive: true })
+      .then(() => fsp.writeFile(TEACHERS_FILE, serialized, 'utf-8'))
+      .catch(() => {});
+  }
+
+  registerTeacher({ username, password, displayName, schoolName }) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    if (!/^[a-z0-9가-힣_-]{3,20}$/.test(cleanUser)) {
+      return { error: '아이디는 3~20자 영문, 숫자, 한글(-, _)로 입력해 주세요.' };
+    }
+    if (!password || String(password).length < 4) {
+      return { error: '비밀번호는 4자 이상 입력해 주세요.' };
+    }
+    if (this.teachers.has(cleanUser)) {
+      return { error: '이미 사용 중인 교사 아이디예요. 다른 아이디를 입력해 주세요.' };
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const teacher = {
+      username: cleanUser,
+      displayName: String(displayName || `${cleanUser} 선생님`).trim().slice(0, 30),
+      schoolName: String(schoolName || '').trim().slice(0, 40),
+      passwordHash: hash,
+      salt,
+      classCodes: [],
+      createdAt: new Date().toISOString()
+    };
+    this.teachers.set(cleanUser, teacher);
+    this.persistTeachers();
+    return { teacher: this.toPublicTeacher(teacher) };
+  }
+
+  authenticateTeacher(username, password) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    const teacher = this.teachers.get(cleanUser);
+    if (!teacher) return null;
+    if (!verifyPassword(password, teacher.salt, teacher.passwordHash)) return null;
+    return this.toPublicTeacher(teacher);
+  }
+
+  getTeacherAccount(username) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    const teacher = this.teachers.get(cleanUser);
+    return teacher ? this.toPublicTeacher(teacher) : null;
+  }
+
+  toPublicTeacher(t) {
+    return {
+      username: t.username,
+      displayName: t.displayName,
+      schoolName: t.schoolName || '',
+      classCodes: Array.isArray(t.classCodes) ? t.classCodes : [],
+      createdAt: t.createdAt
+    };
+  }
+
+  async getTeacherClassSummaries(username, getOnlineCountFn = () => 0) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    const teacher = this.teachers.get(cleanUser);
+    if (!teacher) return [];
+
+    const codes = Array.isArray(teacher.classCodes) ? teacher.classCodes : [];
+    const results = [];
+    for (const code of codes) {
+      const cls = await this.ensureClassLoaded(code);
+      if (!cls) continue;
+      const totalPts = (cls.classPoints?.applePoints || 0) + (cls.classPoints?.happinessPoints || 0);
+      results.push({
+        code: cls.code,
+        name: cls.name,
+        studentCount: cls.studentCount,
+        teacherPin: cls.teacherPin,
+        theme: cls.theme || 'spring',
+        frozen: Boolean(cls.frozen),
+        onlineCount: getOnlineCountFn(cls.code),
+        messageCount: (cls.messages || []).length,
+        warningCount: (cls.warnings || []).length,
+        classPoints: cls.classPoints || { applePoints: 0, happinessPoints: 0 },
+        totalPoints: totalPts,
+        createdAt: cls.createdAt
+      });
+    }
+    return results;
+  }
+
+  deleteClassroom(code, ownerUsername) {
+    const cleanCode = safeCode(code);
+    const cls = this.classrooms.get(cleanCode);
+    if (!cls) return false;
+    const cleanOwner = String(ownerUsername || '').trim().toLowerCase();
+    if (cls.ownerUsername && cls.ownerUsername !== cleanOwner) return false;
+    if (cleanCode === 'APPLE1') return false; // 기본 체험 학급 보호
+
+    this.classrooms.delete(cleanCode);
+    if (this.dirtyTimers.has(cleanCode)) {
+      clearTimeout(this.dirtyTimers.get(cleanCode));
+      this.dirtyTimers.delete(cleanCode);
+    }
+    if (this.teachers.has(cleanOwner)) {
+      const t = this.teachers.get(cleanOwner);
+      t.classCodes = (t.classCodes || []).filter((c) => c !== cleanCode);
+      this.persistTeachers();
+    }
+    fsp.unlink(path.join(DATA_DIR, `${cleanCode}.json`)).catch(() => {});
+    return true;
   }
 
   registerStudent(code, studentNumber, avatar) {

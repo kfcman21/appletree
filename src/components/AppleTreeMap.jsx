@@ -274,19 +274,24 @@ function drawCharacter(ctx, player, isMe, now) {
 function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
   const { x, y } = MAP_CONFIG.tree;
   const level = treeInfo.current.level;
+  const tier = treeInfo.current.tier || 1;
   const sway = Math.sin(now / 900) * 3;
 
   ctx.save();
 
-  // 무지개/황금 오라 (Lv.4~5 또는 별빛 축제 테마)
-  if (level >= 4 || theme.id === 'night') {
+  // 무지개/황금 오라 (Lv.41+/Tier 5+ 또는 별빛 축제 테마)
+  if (tier >= 5 || theme.id === 'night') {
     const grad = ctx.createRadialGradient(x, y - 35, 30, x, y - 35, 165 + Math.sin(now / 500) * 10);
-    if (level >= 5) {
+    if (tier >= 9) {
+      grad.addColorStop(0, 'rgba(255, 224, 102, 0.5)');
+      grad.addColorStop(0.45, 'rgba(186, 104, 200, 0.28)');
+      grad.addColorStop(1, 'rgba(116, 192, 252, 0)');
+    } else if (tier >= 7) {
       grad.addColorStop(0, 'rgba(255, 224, 102, 0.45)');
       grad.addColorStop(0.5, 'rgba(255, 135, 135, 0.22)');
       grad.addColorStop(1, 'rgba(116, 192, 252, 0)');
     } else {
-      grad.addColorStop(0, 'rgba(255, 224, 102, 0.38)');
+      grad.addColorStop(0, 'rgba(255, 224, 102, 0.35)');
       grad.addColorStop(1, 'rgba(255, 212, 59, 0)');
     }
     ctx.fillStyle = grad;
@@ -298,7 +303,7 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
   // 나무 아래 잔디 마운드 & 그림자
   ctx.fillStyle = 'rgba(43, 88, 49, 0.2)';
   ctx.beginPath();
-  ctx.ellipse(x, y + 58, 92 + level * 6, 30, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, y + 58, 92 + tier * 3.2, 30, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // 나무 기둥
@@ -327,8 +332,8 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
   ctx.textAlign = 'center';
   ctx.fillText('♥', x + 4, y + 22);
 
-  // 수관(나뭇잎 구름) - 레벨 & 계절 테마 반영
-  const scale = 0.82 + level * 0.08;
+  // 수관(나뭇잎 구름) - 10티어(Lv.1~100)에 맞춰 우아하게 성장
+  const scale = 0.84 + (tier - 1) * 0.045;
   const lc = theme.leafColors || ['#40c057', '#37b24d', '#51cf66', '#40c057', '#69db7c', '#51cf66'];
   const leafClusters = [
     { dx: -56, dy: -46, r: 52, color: lc[0] },
@@ -370,7 +375,7 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
     [48, -80], [0, -88], [-28, -42], [32, -40], [0, -45]
   ];
 
-  const fruitCount = Math.min(fruitSlots.length, Math.max(level * 2, publicFruits.length));
+  const fruitCount = Math.min(fruitSlots.length, Math.max(tier + 2, publicFruits.length));
 
   for (let i = 0; i < fruitCount; i++) {
     const [fx, fy] = fruitSlots[i];
@@ -378,11 +383,11 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
     const px = x + fx * scale + sway;
     const py = y + fy * scale + Math.sin(now / 500 + i) * 2;
 
-    if (level === 1 && !fruitData) {
+    if (tier === 1 && !fruitData) {
       // 새싹/꽃봉오리
       ctx.font = '16px sans-serif';
       ctx.fillText('🌱', px, py);
-    } else if (level === 2 && !fruitData) {
+    } else if (tier <= 3 && !fruitData) {
       ctx.font = '18px sans-serif';
       ctx.fillText('🌸', px, py);
     } else {

@@ -205,10 +205,11 @@ function createCute3DCharacter(avatarId, isMe) {
   return root;
 }
 
-// 3D 상징적 AppleTree 생성기
-function create3DAppleTree(level, theme, publicFruits) {
+// 3D 상징적 AppleTree 생성기 (Lv.1~100, 10티어 대응)
+function create3DAppleTree(stageInfo, theme, publicFruits) {
   const group = new THREE.Group();
-  const scale = 0.86 + level * 0.08;
+  const tier = stageInfo?.tier || 1;
+  const scale = 0.86 + (tier - 1) * 0.048;
 
   // 잔디 마운드
   const mound = new THREE.Mesh(
@@ -291,7 +292,7 @@ function create3DAppleTree(level, theme, publicFruits) {
     [1.4, 1.4, -1.6], [0, -0.4, 2.5], [-0.9, -0.5, 2.2], [1.1, -0.4, 2.1],
     [-2.0, 1.1, 0.4], [2.0, 1.1, 0.3], [0, 2.8, 0.9]
   ];
-  const fruitCount = Math.min(fruitSlots.length, Math.max(level * 2 + 1, publicFruits.length));
+  const fruitCount = Math.min(fruitSlots.length, Math.max(tier + 2, publicFruits.length));
 
   const redAppleMat = clayMat('#ff4d4f', { roughness: 0.22, metalness: 0.08, emissive: '#ff4d4f', emissiveIntensity: 0.14 });
   const goldAppleMat = clayMat('#ffd43b', { roughness: 0.2, metalness: 0.22, emissive: '#fcc419', emissiveIntensity: 0.2 });
@@ -323,9 +324,10 @@ function create3DAppleTree(level, theme, publicFruits) {
     fruitMeshes.push(appleGrp);
   }
 
-  // 나무 중앙 따뜻한 빛 (Lv.4 이상 또는 밤 테마)
-  if (level >= 4 || theme.id === 'night') {
-    const treeGlow = new THREE.PointLight(level >= 5 ? '#ffe066' : '#ffd43b', theme.id === 'night' ? 14 : 6, 18);
+  // 나무 중앙 따뜻한 빛 (Tier 5+ 또는 밤 테마)
+  if (tier >= 5 || theme.id === 'night') {
+    const glowColor = tier >= 9 ? '#d0bfff' : tier >= 7 ? '#ffe066' : '#ffd43b';
+    const treeGlow = new THREE.PointLight(glowColor, theme.id === 'night' ? 14 : 7, 20);
     treeGlow.position.set(0, 3.8 * scale, 0);
     group.add(treeGlow);
   }
@@ -1176,14 +1178,14 @@ export default function AppleTreeMap3D({
         undefined,
         () => {
           ctx.treeAnchor.clear();
-          ctx.treeAnchor.add(create3DAppleTree(stage.current.level, theme, publicFruits || []));
+          ctx.treeAnchor.add(create3DAppleTree(stage.current, theme, publicFruits || []));
         }
       );
       return;
     }
 
     ctx.treeAnchor.clear();
-    ctx.treeAnchor.add(create3DAppleTree(stage.current.level, theme, publicFruits || []));
+    ctx.treeAnchor.add(create3DAppleTree(stage.current, theme, publicFruits || []));
   }, [classPoints?.applePoints, classPoints?.happinessPoints, publicFruits?.length, themeId, customTreeGlbUrl]);
 
   // Tripo3D 커스텀 캐릭터 GLB 로더

@@ -6,6 +6,7 @@ import express from 'express';
 import { Server } from 'socket.io';
 import { store } from './store.js';
 import { checkProfanity } from '../shared/profanityFilter.js';
+import { checkDuplicateChat } from '../shared/duplicateRule.js';
 import { MAP_CONFIG } from '../shared/gameConfig.js';
 import {
   computeSpawnPoint,
@@ -229,6 +230,11 @@ io.on('connection', (socket) => {
 
     const cleanText = String(text || '').trim().slice(0, 120);
     if (!cleanText) return ack?.({ ok: false, error: '메시지를 입력해 주세요.' });
+
+    const dupChat = checkDuplicateChat(classroom.chatLogs, studentNumber, cleanText);
+    if (dupChat.isDuplicate) {
+      return ack?.({ ok: false, duplicate: true, error: dupChat.message });
+    }
 
     const filterResult = checkProfanity(cleanText, classroom.customBadWords);
     if (filterResult.blocked) {

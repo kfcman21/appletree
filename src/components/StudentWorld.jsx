@@ -29,10 +29,14 @@ import {
   getStudentBadges,
   getTreeStage,
   MAP_THEMES,
-  QUICK_EMOTES
+  MAX_TREE_LEVEL,
+  QUICK_EMOTES,
+  TREE_TIERS
 } from '../../shared/gameConfig.js';
 import { checkProfanity } from '../../shared/profanityFilter.js';
+import { checkDuplicateMessage } from '../../shared/duplicateRule.js';
 import { downloadStudentCardPng, openPrintableReport } from '../utils/cardExporter.js';
+import { apiUrl, getSocketPath } from '../utils/apiBase.js';
 
 export default function StudentWorld({ session, onExit }) {
   const { code, studentNumber } = session;
@@ -88,7 +92,7 @@ export default function StudentWorld({ session, onExit }) {
 
   const refreshView = async () => {
     try {
-      const res = await fetch(`/api/student/${code}/${studentNumber}`);
+      const res = await fetch(apiUrl(`/api/student/${code}/${studentNumber}`));
       if (res.ok) {
         const data = await res.json();
         setView(data);
@@ -101,6 +105,7 @@ export default function StudentWorld({ session, onExit }) {
   // Socket.IO 연결 + Vercel Serverless 환경 자동 HTTP 동기화 폴백
   useEffect(() => {
     const socket = io({
+      path: getSocketPath(),
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 2,
       timeout: 3000
@@ -228,7 +233,7 @@ export default function StudentWorld({ session, onExit }) {
         return;
       }
       try {
-        const res = await fetch(`/api/student/${code}/heartbeat`, {
+        const res = await fetch(apiUrl(`/api/student/${code}/heartbeat`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -305,7 +310,7 @@ export default function StudentWorld({ session, onExit }) {
     if (socketConnectedRef.current) {
       socketRef.current?.emit('student:emote', { emote: emoteIcon });
     } else {
-      fetch(`/api/student/${code}/emote`, {
+      fetch(apiUrl(`/api/student/${code}/emote`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ studentNumber, emote: emoteIcon })
@@ -318,7 +323,7 @@ export default function StudentWorld({ session, onExit }) {
     if (socketConnectedRef.current) {
       socketRef.current?.emit('student:avatar', { avatar: newAvatar });
     } else {
-      fetch('/api/student/join', {
+      fetch(apiUrl('/api/student/join'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, studentNumber, avatar: newAvatar })
@@ -338,6 +343,29 @@ export default function StudentWorld({ session, onExit }) {
     () => checkProfanity(composeText, customBadWords),
     [composeText, customBadWords]
   );
+
+  // 같은 항목 / 같은 문구 실시간 중복 체크
+  const liveDuplicateCheck = useMemo(
+    () =>
+      checkDuplicateMessage(view?.outbox || [], {
+        toNumber: composeTo,
+        type: composeType,
+        tag: composeTag,
+        content: composeText
+      }),
+    [view?.outbox, composeTo, composeType, composeTag, composeText]
+  );
+
+  // 현재 선택한 친구+감정 유형에서 이미 보낸 항목(태그) 집합
+  const usedTagsForTarget = useMemo(() => {
+    const set = new Set();
+    for (const m of view?.outbox || []) {
+      if (Number(m.toNumber) === Number(composeTo) && m.type === composeType && !m.hiddenByTeacher) {
+        set.add(String(m.tag || '').trim());
+      }
+    }
+    return set;
+  }, [view?.outbox, composeTo, composeType]);
 
   const handleSendChat = async (e) => {
     e.preventDefault();
@@ -367,7 +395,7 @@ export default function StudentWorld({ session, onExit }) {
 
     // Vercel Serverless REST 폴백
     try {
-      const res = await fetch(`/api/student/${code}/chat`, {
+      const res = await fetch(apiUrl(`/api/student/${code}/chat`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ studentNumber, text })
@@ -403,6 +431,16 @@ export default function StudentWorld({ session, onExit }) {
     }
   };
 
+  const pickFirstUnusedTag = (targetNum, typeKey) => {
+    const tags = EMOTION_TEMPLATES[typeKey]?.tags || [];
+    const used = new Set(
+      (view?.outbox || [])
+        .filter((m) => Number(m.toNumber) === Number(targetNum) && m.type === typeKey && !m.hiddenByTeacher)
+        .map((m) => String(m.tag || '').trim())
+    );
+    return tags.find((t) => !used.has(t)) || tags[0] || '';
+  };
+
   const openComposeFor = (targetNum, defaultType = 'thanks') => {
     const safeTarget =
       targetNum && Number(targetNum) !== Number(studentNumber)
@@ -412,7 +450,7 @@ export default function StudentWorld({ session, onExit }) {
           : 1;
     setComposeTo(safeTarget);
     setComposeType(defaultType);
-    setComposeTag(EMOTION_TEMPLATES[defaultType].tags[0]);
+    setComposeTag(pickFirstUnusedTag(safeTarget, defaultType));
     setComposeText('');
     setComposePublic(defaultType === 'thanks');
     setActiveModal('compose');
@@ -423,7 +461,7 @@ export default function StudentWorld({ session, onExit }) {
     if (!composeText.trim()) return;
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/student/${code}/messages`, {
+      const res = await fetch(apiUrl(`/api/student/${code}/messages`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -468,7 +506,7 @@ export default function StudentWorld({ session, onExit }) {
   const handleReconcile = async (msg) => {
     const replyText = (replyDrafts[msg.id] || '').trim();
     try {
-      const res = await fetch(`/api/student/${code}/messages/${msg.id}/reconcile`, {
+      const res = await fetch(apiUrl(`/api/student/${code}/messages/${msg.id}/reconcile`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ studentNumber, replyText })
@@ -572,11 +610,11 @@ export default function StudentWorld({ session, onExit }) {
           </button>
         </div>
 
-        {/* 중앙: 우리 반 AppleTree 성장 바 */}
+        {/* 중앙: 우리 반 AppleTree 성장 바 (Lv.1~100) */}
         <button className="tree-progress-hud" onClick={() => setActiveModal('tree')}>
           <div className="tree-hud-top">
             <span>
-              {treeStage.current.badge} <strong>Lv.{treeStage.current.level} {treeStage.current.name}</strong>
+              {treeStage.current.badge} <strong>Lv.{treeStage.current.level}/{MAX_TREE_LEVEL} {treeStage.current.name}</strong>
             </span>
             <span className="tree-hud-pts">
               🍎 {classPoints.applePoints} · 💛 {classPoints.happinessPoints}
@@ -770,7 +808,7 @@ export default function StudentWorld({ session, onExit }) {
                   className={`emotion-tab ${composeType === key ? 'active' : ''} type-${key}`}
                   onClick={() => {
                     setComposeType(key);
-                    setComposeTag(cfg.tags[0]);
+                    setComposeTag(pickFirstUnusedTag(composeTo, key));
                     setComposePublic(key === 'thanks');
                   }}
                 >
@@ -783,7 +821,14 @@ export default function StudentWorld({ session, onExit }) {
               <div className="form-row-2">
                 <label className="field">
                   <span>받는 친구 번호</span>
-                  <select value={composeTo} onChange={(e) => setComposeTo(Number(e.target.value))}>
+                  <select
+                    value={composeTo}
+                    onChange={(e) => {
+                      const nextTo = Number(e.target.value);
+                      setComposeTo(nextTo);
+                      setComposeTag(pickFirstUnusedTag(nextTo, composeType));
+                    }}
+                  >
                     {friendNumbers.map((num) => (
                       <option key={num} value={num}>
                         {num}번 친구 {onlineSet.has(num) ? '🟢(광장 접속 중)' : ''}
@@ -793,13 +838,16 @@ export default function StudentWorld({ session, onExit }) {
                 </label>
 
                 <label className="field">
-                  <span>마음 스티커 (상황 선택)</span>
+                  <span>마음 스티커 (같은 항목 중복 불가)</span>
                   <select value={composeTag} onChange={(e) => setComposeTag(e.target.value)}>
-                    {EMOTION_TEMPLATES[composeType].tags.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
+                    {EMOTION_TEMPLATES[composeType].tags.map((t) => {
+                      const alreadyUsed = usedTagsForTarget.has(t);
+                      return (
+                        <option key={t} value={t} disabled={alreadyUsed}>
+                          {t} {alreadyUsed ? '✅ (이미 보낸 항목)' : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
               </div>
@@ -842,6 +890,13 @@ export default function StudentWorld({ session, onExit }) {
                 </div>
               )}
 
+              {liveDuplicateCheck.isDuplicate && (
+                <div className="inline-duplicate-warn">
+                  <AlertTriangle size={16} />
+                  <span>{liveDuplicateCheck.message}</span>
+                </div>
+              )}
+
               {composeType === 'thanks' ? (
                 <label className="checkbox-row">
                   <input
@@ -865,7 +920,11 @@ export default function StudentWorld({ session, onExit }) {
                 <button type="button" className="secondary-btn" onClick={() => setActiveModal(null)}>
                   취소
                 </button>
-                <button type="submit" className="primary-btn" disabled={submitting || !composeText.trim()}>
+                <button
+                  type="submit"
+                  className="primary-btn"
+                  disabled={submitting || !composeText.trim() || liveDuplicateCheck.isDuplicate}
+                >
                   {submitting
                     ? '보내는 중...'
                     : composeType === 'thanks'
@@ -1005,7 +1064,7 @@ export default function StudentWorld({ session, onExit }) {
               <div className="tree-stage-badge">{treeStage.current.badge}</div>
               <div className="tree-stage-info">
                 <h4>
-                  Lv.{treeStage.current.level} {treeStage.current.name}
+                  Lv.{treeStage.current.level} / {MAX_TREE_LEVEL} · {treeStage.current.name}
                 </h4>
                 <p>{treeStage.current.description}</p>
                 <div className="tree-bar-track large">
@@ -1014,11 +1073,26 @@ export default function StudentWorld({ session, onExit }) {
                 <div className="tree-point-row">
                   <span>🍎 학급 사과 포인트: <strong>{classPoints.applePoints}</strong></span>
                   <span>💛 학급 행복 포인트: <strong>{classPoints.happinessPoints}</strong></span>
-                  {treeStage.next && (
-                    <span>다음 단계까지 {Math.max(0, treeStage.next.minPoints - totalClassPoints)}점!</span>
+                  {treeStage.next ? (
+                    <span>Lv.{treeStage.next.level}까지 {Math.max(0, treeStage.next.minPoints - totalClassPoints)}점!</span>
+                  ) : (
+                    <span>👑 최고 레벨 Lv.100 달성!</span>
                   )}
                 </div>
               </div>
+            </div>
+
+            <div className="tier-roadmap-strip">
+              {TREE_TIERS.map((t) => {
+                const unlocked = treeStage.current.level >= t.minLevel;
+                const isNow = treeStage.current.tier === t.tier;
+                return (
+                  <div key={t.tier} className={`tier-pill ${unlocked ? 'unlocked' : ''} ${isNow ? 'current' : ''}`}>
+                    <span>{t.badge}</span>
+                    <small>Lv.{t.minLevel}</small>
+                  </div>
+                );
+              })}
             </div>
 
             <h4 className="section-mini-title">✨ 사과나무에 열린 따뜻한 열매들 ({view?.publicFruits?.length || 0})</h4>

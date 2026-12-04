@@ -22,10 +22,12 @@ import {
   Gift,
   Palette,
   Download,
-  Printer
+  Printer,
+  ArrowLeft
 } from 'lucide-react';
 import { EMOTION_TEMPLATES, getTreeStage, MAP_THEMES } from '../../shared/gameConfig.js';
 import { downloadClassReportPng, openPrintableReport } from '../utils/cardExporter.js';
+import { apiUrl, getSocketPath } from '../utils/apiBase.js';
 
 function formatTime(iso) {
   if (!iso) return '-';
@@ -33,8 +35,8 @@ function formatTime(iso) {
   return d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
 }
 
-export default function TeacherDashboard({ session, onExit }) {
-  const { code, teacherPin } = session;
+export default function TeacherDashboard({ session, hasPortal = false, onBackToPortal, onExit }) {
+  const { code, teacherPin = '', teacherToken = '' } = session;
   const [data, setData] = useState(session.initialData);
   const [activeTab, setActiveTab] = useState('feed'); // 'feed' | 'safety' | 'roster' | 'gift' | 'share'
   const [msgFilter, setMsgFilter] = useState('all'); // 'all' | 'thanks' | 'apology' | 'upset'
@@ -51,7 +53,8 @@ export default function TeacherDashboard({ session, onExit }) {
 
   const authHeaders = {
     'Content-Type': 'application/json',
-    'x-teacher-pin': teacherPin
+    'x-teacher-pin': teacherPin,
+    ...(teacherToken ? { 'x-teacher-token': teacherToken } : {})
   };
 
   useEffect(() => {
@@ -59,6 +62,7 @@ export default function TeacherDashboard({ session, onExit }) {
     let lastWarnId = session.initialData?.warnings?.[0]?.id || null;
 
     const socket = io({
+      path: getSocketPath(),
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 2,
       timeout: 3000
@@ -94,8 +98,11 @@ export default function TeacherDashboard({ session, onExit }) {
     const poll = setInterval(async () => {
       if (socketConnected || document.hidden) return;
       try {
-        const res = await fetch(`/api/teacher/${code}/dashboard?v=${currentVer}`, {
-          headers: { 'x-teacher-pin': teacherPin }
+        const res = await fetch(apiUrl(`/api/teacher/${code}/dashboard?v=${currentVer}`), {
+          headers: {
+            'x-teacher-pin': teacherPin,
+            ...(teacherToken ? { 'x-teacher-token': teacherToken } : {})
+          }
         });
         if (!res.ok) return;
         const updated = await res.json();
@@ -135,7 +142,7 @@ export default function TeacherDashboard({ session, onExit }) {
   }, [code, teacherPin]);
 
   const postAction = async (endpoint, body) => {
-    const res = await fetch(`/api/teacher/${code}/${endpoint}`, {
+    const res = await fetch(apiUrl(`/api/teacher/${code}/${endpoint}`), {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify(body)
@@ -190,7 +197,7 @@ export default function TeacherDashboard({ session, onExit }) {
     e.preventDefault();
     setSendingGift(true);
     try {
-      const res = await fetch(`/api/teacher/${code}/gift`, {
+      const res = await fetch(apiUrl(`/api/teacher/${code}/gift`), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -268,6 +275,11 @@ export default function TeacherDashboard({ session, onExit }) {
       {/* 상단 바 */}
       <header className="teacher-header">
         <div className="teacher-brand">
+          {hasPortal && (
+            <button className="secondary-btn small" onClick={onBackToPortal}>
+              <ArrowLeft size={15} /> 내 학습 리스트
+            </button>
+          )}
           <span className="teacher-logo">🍎 AppleTree 교사 대시보드</span>
           <span className="teacher-class-pill">
             <strong>{data?.name}</strong> · 코드 <code>{code}</code>
@@ -386,9 +398,9 @@ export default function TeacherDashboard({ session, onExit }) {
             <Trees size={22} />
           </div>
           <div>
-            <span className="kpi-label">우리 반 AppleTree</span>
+            <span className="kpi-label">우리 반 AppleTree (최대 Lv.100)</span>
             <strong className="kpi-value">
-              Lv.{treeStage.current.level} <small>🍎{classPoints.applePoints} · 💛{classPoints.happinessPoints}</small>
+              Lv.{treeStage.current.level} <small>{treeStage.current.badge} 🍎{classPoints.applePoints} · 💛{classPoints.happinessPoints}</small>
             </strong>
           </div>
         </div>

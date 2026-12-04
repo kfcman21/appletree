@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Sparkles, Users, GraduationCap, PlusCircle, HeartHandshake } from 'lucide-react';
+import { ShieldCheck, Sparkles, Users, GraduationCap, UserPlus, HeartHandshake } from 'lucide-react';
 import { CHARACTER_AVATARS } from '../../shared/gameConfig.js';
+import { apiUrl } from '../utils/apiBase.js';
 
 function SymbolicTreeIllustration() {
   return (
@@ -46,8 +47,13 @@ function SymbolicTreeIllustration() {
   );
 }
 
-export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
-  const [mode, setMode] = useState('student'); // 'student' | 'teacher' | 'create'
+export default function LandingPage({
+  onStudentJoined,
+  onTeacherLoggedIn,
+  onTeacherAccountAuthenticated
+}) {
+  const [mode, setMode] = useState('student'); // 'student' | 'teacher' | 'signup'
+  const [teacherSubMode, setTeacherSubMode] = useState('account'); // 'account' | 'pin'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -56,22 +62,26 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
   const [studentNumber, setStudentNumber] = useState('1');
   const [avatar, setAvatar] = useState('apple');
 
-  // 교사 로그인 폼
+  // 교사 계정 로그인 폼
+  const [loginUser, setLoginUser] = useState('demo');
+  const [loginPass, setLoginPass] = useState('1234');
+
+  // 교사 학급코드+PIN 간편 입장 폼
   const [teacherCode, setTeacherCode] = useState('APPLE1');
   const [teacherPin, setTeacherPin] = useState('1234');
 
-  // 학급 생성 폼
-  const [newClassName, setNewClassName] = useState('');
-  const [newStudentCount, setNewStudentCount] = useState('25');
-  const [newPin, setNewPin] = useState('');
-  const [createdResult, setCreatedResult] = useState(null);
+  // 교사 회원가입 폼
+  const [regUser, setRegUser] = useState('');
+  const [regPass, setRegPass] = useState('');
+  const [regName, setRegName] = useState('');
+  const [regSchool, setRegSchool] = useState('');
 
   const handleStudentSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      const res = await fetch('/api/student/join', {
+      const res = await fetch(apiUrl('/api/student/join'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -95,13 +105,33 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
     }
   };
 
-  const handleTeacherSubmit = async (e) => {
+  const handleTeacherAccountLogin = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/teacher/account-login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: loginUser.trim(), password: loginPass })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '교사 로그인에 실패했습니다.');
+      onTeacherAccountAuthenticated(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTeacherPinSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
       const code = teacherCode.trim().toUpperCase();
-      const res = await fetch('/api/teacher/login', {
+      const res = await fetch(apiUrl('/api/teacher/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, teacherPin: teacherPin.trim() })
@@ -116,26 +146,24 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
     }
   };
 
-  const handleCreateClass = async (e) => {
+  const handleTeacherSignup = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      const res = await fetch('/api/classrooms', {
+      const res = await fetch(apiUrl('/api/teacher/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: newClassName.trim(),
-          studentCount: Number(newStudentCount),
-          teacherPin: newPin.trim()
+          username: regUser.trim(),
+          password: regPass,
+          displayName: regName.trim(),
+          schoolName: regSchool.trim()
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '학급 생성에 실패했습니다.');
-      setCreatedResult({ ...data, teacherPin: newPin.trim() });
-      setTeacherCode(data.code);
-      setTeacherPin(newPin.trim());
-      setClassCode(data.code);
+      if (!res.ok) throw new Error(data.error || '교사 회원등록에 실패했습니다.');
+      onTeacherAccountAuthenticated(data);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -207,17 +235,16 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
                 setError('');
               }}
             >
-              <GraduationCap size={16} /> 교사 대시보드
+              <GraduationCap size={16} /> 교사 로그인
             </button>
             <button
-              className={`mode-tab ${mode === 'create' ? 'active' : ''}`}
+              className={`mode-tab ${mode === 'signup' ? 'active' : ''}`}
               onClick={() => {
-                setMode('create');
+                setMode('signup');
                 setError('');
-                setCreatedResult(null);
               }}
             >
-              <PlusCircle size={16} /> 새 학급
+              <UserPlus size={16} /> 교사 회원등록
             </button>
           </div>
 
@@ -292,133 +319,176 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
           )}
 
           {mode === 'teacher' && (
-            <form onSubmit={handleTeacherSubmit} className="entry-form">
-              <div className="demo-banner teacher">
-                <span>👩‍🏫 체험용 교사 계정: 코드 <strong>APPLE1</strong> / PIN <strong>1234</strong></span>
+            <div className="entry-form">
+              <div className="sub-tabs" style={{ marginBottom: 4 }}>
                 <button
                   type="button"
-                  className="mini-pill-btn"
+                  className={`sub-tab ${teacherSubMode === 'account' ? 'active' : ''}`}
                   onClick={() => {
-                    setTeacherCode('APPLE1');
-                    setTeacherPin('1234');
+                    setTeacherSubMode('account');
+                    setError('');
                   }}
                 >
-                  자동 입력
+                  👤 교사 계정 (내 학습 리스트)
+                </button>
+                <button
+                  type="button"
+                  className={`sub-tab ${teacherSubMode === 'pin' ? 'active' : ''}`}
+                  onClick={() => {
+                    setTeacherSubMode('pin');
+                    setError('');
+                  }}
+                >
+                  🔑 학급 코드 + PIN
                 </button>
               </div>
 
-              <label className="field">
-                <span>학급 코드</span>
-                <input
-                  type="text"
-                  value={teacherCode}
-                  onChange={(e) => setTeacherCode(e.target.value.toUpperCase())}
-                  placeholder="예: APPLE1"
-                  required
-                />
-              </label>
-
-              <label className="field">
-                <span>교사 비밀번호 (PIN)</span>
-                <input
-                  type="password"
-                  value={teacherPin}
-                  onChange={(e) => setTeacherPin(e.target.value)}
-                  placeholder="4자리 이상 비밀번호"
-                  required
-                />
-              </label>
-
-              <button type="submit" className="primary-btn teacher large" disabled={loading}>
-                {loading ? '대시보드 불러오는 중...' : '📊 교사 대시보드 열기'}
-              </button>
-              <p className="privacy-footnote">
-                교사 대시보드에서 실시간 소통 내용, 비속어 경고 알림, 학생 참여도를 확인할 수 있습니다.
-              </p>
-            </form>
-          )}
-
-          {mode === 'create' && (
-            <div className="entry-form">
-              {createdResult ? (
-                <div className="created-success-card">
-                  <div className="created-icon">🎉</div>
-                  <h3>새 학급 사과나무가 심어졌어요!</h3>
-                  <p>학생들에게 아래 <strong>학급 코드</strong>만 알려주면 바로 입장할 수 있습니다.</p>
-                  <div className="big-code-box">
-                    <span>학급 코드</span>
-                    <strong>{createdResult.code}</strong>
-                  </div>
-                  <div className="created-meta">
-                    <span>학급명: {createdResult.name}</span>
-                    <span>학생 수: 1번 ~ {createdResult.studentCount}번</span>
-                  </div>
-                  <div className="created-actions">
+              {teacherSubMode === 'account' ? (
+                <form onSubmit={handleTeacherAccountLogin} className="entry-form">
+                  <div className="demo-banner teacher">
+                    <span>👩‍🏫 체험 교사 계정: 아이디 <strong>demo</strong> / 비밀번호 <strong>1234</strong></span>
                     <button
-                      className="primary-btn teacher"
+                      type="button"
+                      className="mini-pill-btn"
                       onClick={() => {
-                        setMode('teacher');
-                        setTeacherCode(createdResult.code);
-                        setTeacherPin(createdResult.teacherPin);
+                        setLoginUser('demo');
+                        setLoginPass('1234');
                       }}
                     >
-                      교사 대시보드로 이동
-                    </button>
-                    <button
-                      className="secondary-btn"
-                      onClick={() => {
-                        setMode('student');
-                        setClassCode(createdResult.code);
-                      }}
-                    >
-                      학생 화면 체험
+                      자동 입력
                     </button>
                   </div>
-                </div>
-              ) : (
-                <form onSubmit={handleCreateClass} className="entry-form">
+
                   <label className="field">
-                    <span>학급 이름</span>
+                    <span>교사 아이디</span>
                     <input
                       type="text"
-                      value={newClassName}
-                      onChange={(e) => setNewClassName(e.target.value)}
-                      placeholder="예: 6학년 3반 따뜻한 사과나무"
-                      maxLength={40}
+                      value={loginUser}
+                      onChange={(e) => setLoginUser(e.target.value)}
+                      placeholder="가입한 아이디 입력"
                       required
                     />
                   </label>
-                  <div className="form-row-2">
-                    <label className="field">
-                      <span>학급 학생 수 (1~200번)</span>
-                      <input
-                        type="number"
-                        min={5}
-                        max={200}
-                        value={newStudentCount}
-                        onChange={(e) => setNewStudentCount(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <label className="field">
-                      <span>교사 PIN (4자리 이상)</span>
-                      <input
-                        type="password"
-                        value={newPin}
-                        onChange={(e) => setNewPin(e.target.value)}
-                        placeholder="예: 2026"
-                        minLength={4}
-                        maxLength={12}
-                        required
-                      />
-                    </label>
+                  <label className="field">
+                    <span>비밀번호</span>
+                    <input
+                      type="password"
+                      value={loginPass}
+                      onChange={(e) => setLoginPass(e.target.value)}
+                      placeholder="비밀번호 입력"
+                      required
+                    />
+                  </label>
+                  <button type="submit" className="primary-btn teacher large" disabled={loading}>
+                    {loading ? '불러오는 중...' : '📚 내 학습(학급) 리스트 열기'}
+                  </button>
+                  <p className="privacy-footnote">
+                    로그인하면 내가 생성한 모든 학급 리스트를 한눈에 관리할 수 있어요.
+                  </p>
+                </form>
+              ) : (
+                <form onSubmit={handleTeacherPinSubmit} className="entry-form">
+                  <div className="demo-banner teacher">
+                    <span>🔑 체험용 코드 <strong>APPLE1</strong> / PIN <strong>1234</strong></span>
+                    <button
+                      type="button"
+                      className="mini-pill-btn"
+                      onClick={() => {
+                        setTeacherCode('APPLE1');
+                        setTeacherPin('1234');
+                      }}
+                    >
+                      자동 입력
+                    </button>
                   </div>
-                  <button type="submit" className="primary-btn large" disabled={loading}>
-                    {loading ? '학급 만드는 중...' : '🌱 우리 반 AppleTree 만들기'}
+                  <label className="field">
+                    <span>학급 코드</span>
+                    <input
+                      type="text"
+                      value={teacherCode}
+                      onChange={(e) => setTeacherCode(e.target.value.toUpperCase())}
+                      placeholder="예: APPLE1"
+                      required
+                    />
+                  </label>
+                  <label className="field">
+                    <span>교사 비밀번호 (PIN)</span>
+                    <input
+                      type="password"
+                      value={teacherPin}
+                      onChange={(e) => setTeacherPin(e.target.value)}
+                      placeholder="4자리 이상 비밀번호"
+                      required
+                    />
+                  </label>
+                  <button type="submit" className="primary-btn teacher large" disabled={loading}>
+                    {loading ? '대시보드 불러오는 중...' : '📊 학급 대시보드 바로 열기'}
                   </button>
                 </form>
               )}
             </div>
+          )}
+
+          {mode === 'signup' && (
+            <form onSubmit={handleTeacherSignup} className="entry-form">
+              <div className="demo-banner teacher">
+                <span>✨ 교사 회원등록 후 내가 만든 모든 학급/학습방을 목록으로 관리하세요!</span>
+              </div>
+              <div className="form-row-2">
+                <label className="field">
+                  <span>교사 아이디 (3~20자)</span>
+                  <input
+                    type="text"
+                    value={regUser}
+                    onChange={(e) => setRegUser(e.target.value)}
+                    placeholder="예: teacher_park"
+                    minLength={3}
+                    maxLength={20}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>비밀번호 (4자 이상)</span>
+                  <input
+                    type="password"
+                    value={regPass}
+                    onChange={(e) => setRegPass(e.target.value)}
+                    placeholder="비밀번호 입력"
+                    minLength={4}
+                    required
+                  />
+                </label>
+              </div>
+              <div className="form-row-2">
+                <label className="field">
+                  <span>선생님 성함 / 호칭</span>
+                  <input
+                    type="text"
+                    value={regName}
+                    onChange={(e) => setRegName(e.target.value)}
+                    placeholder="예: 박선생님"
+                    maxLength={30}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>학교명 (선택)</span>
+                  <input
+                    type="text"
+                    value={regSchool}
+                    onChange={(e) => setRegSchool(e.target.value)}
+                    placeholder="예: 사과나무초"
+                    maxLength={40}
+                  />
+                </label>
+              </div>
+              <button type="submit" className="primary-btn teacher large" disabled={loading}>
+                {loading ? '등록 중...' : '👩‍🏫 교사 회원등록 완료 & 내 학습 리스트로 이동'}
+              </button>
+              <p className="privacy-footnote">
+                학생은 회원가입 없이 학급 코드와 번호만으로 입장합니다.
+              </p>
+            </form>
           )}
         </section>
       </div>

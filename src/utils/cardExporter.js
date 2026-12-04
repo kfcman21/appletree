@@ -175,11 +175,11 @@ export function downloadStudentCardPng({
   ctx.fillStyle = themeId === 'night' ? '#0f172a' : '#f4fce3';
   roundRect(ctx, 840, 165, 266, 260, 26);
   ctx.fill();
-  drawMiniTree(ctx, 973, 305, theme, stage.current.level);
+  drawMiniTree(ctx, 973, 305, theme, stage.current.tier || 1);
   ctx.fillStyle = textMain;
   ctx.font = '700 18px "Noto Sans KR", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`Lv.${stage.current.level} ${stage.current.name}`, 973, 404);
+  ctx.fillText(`Lv.${stage.current.level}/100 ${stage.current.name}`, 973, 404);
   ctx.textAlign = 'left';
 
   // 4개 포인트/활동 카드
@@ -301,7 +301,7 @@ export function downloadClassReportPng(data) {
   ctx.fillStyle = '#f4fce3';
   roundRect(ctx, 868, 152, 244, 244, 26);
   ctx.fill();
-  drawMiniTree(ctx, 990, 286, theme, stage.current.level);
+  drawMiniTree(ctx, 990, 286, theme, stage.current.tier || 1);
   ctx.fillStyle = '#2b8a3e';
   ctx.font = '700 17px "Noto Sans KR", sans-serif';
   ctx.textAlign = 'center';

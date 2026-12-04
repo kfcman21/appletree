@@ -11,57 +11,60 @@ export const CHARACTER_AVATARS = [
   { id: 'frog', name: '개구리', emoji: '🐸', bodyColor: '#8ce99a', accentColor: '#40c057', cheekColor: '#ffccd5' }
 ];
 
-export const TREE_LEVELS = [
-  {
-    level: 1,
-    name: '새싹 사과나무',
-    minPoints: 0,
-    description: '우리 반의 첫 마음이 모이기 시작했어요!',
-    badge: '🌱'
-  },
-  {
-    level: 2,
-    name: '꽃피는 사과나무',
-    minPoints: 80,
-    description: '따뜻한 말 한마디에 하얀 사과꽃이 피었어요.',
-    badge: '🌸'
-  },
-  {
-    level: 3,
-    name: '초록 열매 사과나무',
-    minPoints: 200,
-    description: '고마움과 화해의 풋사과가 자라고 있어요!',
-    badge: '🍏'
-  },
-  {
-    level: 4,
-    name: '황금빛 사과나무',
-    minPoints: 400,
-    description: '빨간 사과와 황금 사과가 주렁주렁 열렸어요!',
-    badge: '🍎'
-  },
-  {
-    level: 5,
-    name: '무지개 축제의 사과나무',
-    minPoints: 700,
-    description: '우리 반 모두가 하나가 된 기적의 사과나무예요!',
-    badge: '🌈'
-  }
+export const MAX_TREE_LEVEL = 100;
+
+export const TREE_TIERS = [
+  { tier: 1, minLevel: 1, maxLevel: 10, name: '새싹 사과나무', badge: '🌱', description: '우리 반의 첫 마음이 모이기 시작했어요!' },
+  { tier: 2, minLevel: 11, maxLevel: 20, name: '어린 묘목 사과나무', badge: '🌿', description: '고운 말과 따뜻한 마음이 뿌리를 내리고 있어요.' },
+  { tier: 3, minLevel: 21, maxLevel: 30, name: '꽃피는 사과나무', badge: '🌸', description: '따뜻한 말 한마디에 하얀 사과꽃이 활짝 피었어요.' },
+  { tier: 4, minLevel: 31, maxLevel: 40, name: '초록 풋사과 나무', badge: '🍏', description: '고마움과 화해의 싱그러운 풋사과가 자라고 있어요!' },
+  { tier: 5, minLevel: 41, maxLevel: 50, name: '빨간 열매 사과나무', badge: '🍎', description: '진심이 담긴 빨간 사과가 가지마다 열렸어요!' },
+  { tier: 6, minLevel: 51, maxLevel: 60, name: '달콤한 꿀사과 나무', badge: '🍯', description: '우리 반의 우정이 꿀처럼 달콤하게 무르익었어요.' },
+  { tier: 7, minLevel: 61, maxLevel: 70, name: '황금빛 사과나무', badge: '🌟', description: '눈부신 황금 사과가 반짝이는 자랑스러운 나무예요!' },
+  { tier: 8, minLevel: 71, maxLevel: 80, name: '수정빛 마법 사과나무', badge: '💎', description: '서로의 마음이 맑게 빛나는 마법의 숲이 되었어요.' },
+  { tier: 9, minLevel: 81, maxLevel: 90, name: '은하수 별빛 사과나무', badge: '🌌', description: '별빛처럼 수많은 감사와 화해가 반짝이고 있어요!' },
+  { tier: 10, minLevel: 91, maxLevel: 100, name: '전설의 무지개 사과나무', badge: '🌈', description: '우리 반 모두가 하나가 된 기적의 사과나무예요!' }
 ];
 
+// Lv.1 ~ Lv.100 누적 필요 포인트 곡선 (초반은 빠르게, 후반은 웅장하게)
+export function getMinPointsForLevel(level) {
+  const lv = Math.max(1, Math.min(MAX_TREE_LEVEL, Math.floor(level)));
+  if (lv === 1) return 0;
+  // 누적 공식: (lv-1)*30 + floor(((lv-1)*(lv-2))/2 * 1.6)
+  // Lv.2: 30, Lv.10: 327, Lv.25: 1161, Lv.50: 3351, Lv.75: 6541, Lv.100: 10731
+  const n = lv - 1;
+  return Math.round(n * 30 + (n * (n - 1) * 0.8));
+}
+
+export const TREE_LEVELS = Array.from({ length: MAX_TREE_LEVEL }, (_, i) => {
+  const level = i + 1;
+  const tierObj = TREE_TIERS.find((t) => level >= t.minLevel && level <= t.maxLevel) || TREE_TIERS[0];
+  return {
+    level,
+    tier: tierObj.tier,
+    name: level === MAX_TREE_LEVEL ? '만렙 전설의 무지개 사과나무' : tierObj.name,
+    minPoints: getMinPointsForLevel(level),
+    description: tierObj.description,
+    badge: level === MAX_TREE_LEVEL ? '👑' : tierObj.badge
+  };
+});
+
 export function getTreeStage(totalPoints) {
-  let current = TREE_LEVELS[0];
-  let next = TREE_LEVELS[1] || null;
-  for (let i = 0; i < TREE_LEVELS.length; i++) {
-    if (totalPoints >= TREE_LEVELS[i].minPoints) {
-      current = TREE_LEVELS[i];
-      next = TREE_LEVELS[i + 1] || null;
-    }
+  const pts = Math.max(0, Number(totalPoints) || 0);
+  // 이진 탐색으로 Lv.1~100 즉시 조회
+  let lo = 0;
+  let hi = TREE_LEVELS.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (TREE_LEVELS[mid].minPoints <= pts) lo = mid;
+    else hi = mid - 1;
   }
+  const current = TREE_LEVELS[lo];
+  const next = TREE_LEVELS[lo + 1] || null;
   const progress = next
-    ? Math.min(100, Math.round(((totalPoints - current.minPoints) / (next.minPoints - current.minPoints)) * 100))
+    ? Math.min(100, Math.round(((pts - current.minPoints) / Math.max(1, next.minPoints - current.minPoints)) * 100))
     : 100;
-  return { current, next, progress };
+  return { current, next, progress, maxLevel: MAX_TREE_LEVEL };
 }
 
 export function getStudentBadges(stats = {}) {

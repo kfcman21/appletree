@@ -1,7 +1,8 @@
 import express from 'express';
 import cors from 'cors';
-import { store } from './store.js';
+import { createTeacherToken, store, verifyTeacherToken } from './store.js';
 import { checkProfanity } from '../shared/profanityFilter.js';
+import { checkDuplicateChat, checkDuplicateMessage } from '../shared/duplicateRule.js';
 import { getTreeStage, MAP_CONFIG } from '../shared/gameConfig.js';
 
 // 실시간 접속자 맵 (학급 단위 샤딩)
@@ -128,6 +129,16 @@ export function createExpressApp(hooks = {}) {
   app.use(cors());
   app.use(express.json({ limit: '32kb' }));
 
+  // kfcman.link/appletree 서브경로 리버스 프록시 호환: /appletree 접두사 자동 정리
+  app.use((req, _res, next) => {
+    if (req.url === '/appletree') {
+      req.url = '/';
+    } else if (req.url.startsWith('/appletree/')) {
+      req.url = req.url.slice('/appletree'.length) || '/';
+    }
+    next();
+  });
+
   // 학급 코드가 경로/본문에 있을 때 해당 학급 샤드만 온디맨드 로드 (전체 로드 X)
   async function loadClass(code) {
     return store.ensureClassLoaded(code);
@@ -154,25 +165,108 @@ export function createExpressApp(hooks = {}) {
     });
   });
 
-  // 교사: 새 학급 생성
-  app.post('/api/classrooms', (req, res) => {
+  // 교사: 회원가입 (아이디 + 비밀번호)
+  app.post('/api/teacher/register', async (req, res) => {
+    const ip = req.ip || 'global';
+    if (!checkRateLimit(`treg:${ip}`, 20, 60_000)) {
+      return res.status(429).json({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+    }
+    await store.ensureTeachersLoaded();
+    const { username, password, displayName, schoolName } = req.body || {};
+    const result = store.registerTeacher({ username, password, displayName, schoolName });
+    if (result.error) {
+      return res.status(400).json({ error: result.error });
+    }
+    const token = createTeacherToken(result.teacher.username);
+    const classes = await store.getTeacherClassSummaries(
+      result.teacher.username,
+      (c) => getOnlineStudentNumbers(c).length
+    );
+    res.status(201).json({ token, teacher: result.teacher, classes });
+  });
+
+  // 교사: 계정 로그인 (아이디 + 비밀번호 -> 내 학급 리스트 반환)
+  app.post('/api/teacher/account-login', async (req, res) => {
+    await store.ensureTeachersLoaded();
+    const { username, password } = req.body || {};
+    const teacher = store.authenticateTeacher(username, password);
+    if (!teacher) {
+      return res.status(401).json({ error: '교사 아이디 또는 비밀번호가 올바르지 않습니다.' });
+    }
+    const token = createTeacherToken(teacher.username);
+    const classes = await store.getTeacherClassSummaries(
+      teacher.username,
+      (c) => getOnlineStudentNumbers(c).length
+    );
+    res.json({ token, teacher, classes });
+  });
+
+  // 교사: 내가 생성한 학급(학습) 리스트 조회
+  app.get('/api/teacher/my-classes', async (req, res) => {
+    await store.ensureTeachersLoaded();
+    const token = String(req.headers['x-teacher-token'] || '').trim();
+    const username = verifyTeacherToken(token);
+    if (!username) {
+      return res.status(401).json({ error: '교사 로그인이 필요합니다.' });
+    }
+    const teacher = store.getTeacherAccount(username);
+    if (!teacher) {
+      return res.status(401).json({ error: '교사 계정을 찾을 수 없습니다.' });
+    }
+    const classes = await store.getTeacherClassSummaries(
+      username,
+      (c) => getOnlineStudentNumbers(c).length
+    );
+    res.json({ teacher, classes });
+  });
+
+  // 교사: 새 학급 생성 (로그인 상태면 내 학급 리스트에 자동 연결!)
+  app.post('/api/classrooms', async (req, res) => {
     const ip = req.ip || 'global';
     if (!checkRateLimit(`create:${ip}`, 30, 60_000)) {
       return res.status(429).json({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
     }
-    const { name, studentCount, teacherPin, customCode } = req.body || {};
+    await store.ensureTeachersLoaded();
+    const token = String(req.headers['x-teacher-token'] || '').trim();
+    const ownerUsername = verifyTeacherToken(token);
+
+    const { name, studentCount, teacherPin, customCode, theme } = req.body || {};
     if (!name || !String(name).trim()) {
       return res.status(400).json({ error: '학급 이름을 입력해 주세요.' });
     }
     if (!teacherPin || String(teacherPin).trim().length < 4) {
       return res.status(400).json({ error: '교사 비밀번호(PIN)는 4자리 이상 입력해 주세요.' });
     }
-    const classroom = store.createClassroom({ name, studentCount, teacherPin, customCode });
+    const classroom = store.createClassroom({
+      name,
+      studentCount,
+      teacherPin,
+      customCode,
+      ownerUsername,
+      theme
+    });
     res.status(201).json({
       code: classroom.code,
       name: classroom.name,
-      studentCount: classroom.studentCount
+      studentCount: classroom.studentCount,
+      teacherPin: classroom.teacherPin,
+      theme: classroom.theme
     });
+  });
+
+  // 교사: 내가 만든 학급 삭제
+  app.delete('/api/teacher/:code', async (req, res) => {
+    await store.ensureTeachersLoaded();
+    const token = String(req.headers['x-teacher-token'] || '').trim();
+    const username = verifyTeacherToken(token);
+    if (!username) return res.status(401).json({ error: '교사 로그인이 필요합니다.' });
+    const ok = store.deleteClassroom(req.params.code, username);
+    if (!ok) return res.status(403).json({ error: '삭제할 수 없거나 권한이 없는 학급입니다.' });
+    const classes = await store.getTeacherClassSummaries(
+      username,
+      (c) => getOnlineStudentNumbers(c).length
+    );
+    res.json({ ok: true, classes });
   });
 
   // 학생: 입장 검증
@@ -285,6 +379,12 @@ export function createExpressApp(hooks = {}) {
     const cleanText = String(text || '').trim().slice(0, 120);
     if (!cleanText) return res.status(400).json({ error: '메시지를 입력해 주세요.' });
 
+    // 같은 문구 연속 도배 방지
+    const dupChat = checkDuplicateChat(classroom.chatLogs, num, cleanText);
+    if (dupChat.isDuplicate) {
+      return res.status(409).json({ duplicate: true, error: dupChat.message });
+    }
+
     const filterResult = checkProfanity(cleanText, classroom.customBadWords);
     if (filterResult.blocked) {
       const warnResult = store.recordWarning(code, {
@@ -369,6 +469,22 @@ export function createExpressApp(hooks = {}) {
     }
     if (!content || String(content).trim().length < 2) {
       return res.status(400).json({ error: '마음을 담아 두 글자 이상 적어 주세요!' });
+    }
+
+    // 같은 항목 / 같은 문구 중복 전송 방지 규칙
+    const mySentMessages = classroom.messages.filter((m) => Number(m.fromNumber) === from);
+    const dupResult = checkDuplicateMessage(mySentMessages, {
+      toNumber: to,
+      type,
+      tag,
+      content
+    });
+    if (dupResult.isDuplicate) {
+      return res.status(409).json({
+        duplicate: true,
+        reason: dupResult.reason,
+        error: dupResult.message
+      });
     }
 
     const filterResult = checkProfanity(content, classroom.customBadWords);
@@ -485,20 +601,26 @@ export function createExpressApp(hooks = {}) {
     });
   });
 
-  // 교사 인증 헬퍼
+  // 교사 인증 헬퍼 (교사 계정 토큰 소유자 OR 학급 PIN 모두 지원)
   async function verifyTeacher(req, res) {
     const code = String(req.params.code || req.body?.code || '').toUpperCase();
     const pin = String(req.headers['x-teacher-pin'] || req.body?.teacherPin || '').trim();
+    const token = String(req.headers['x-teacher-token'] || req.body?.teacherToken || '').trim();
     const classroom = await loadClass(code);
     if (!classroom) {
       res.status(404).json({ error: '해당 학급 코드를 찾을 수 없습니다.' });
       return null;
     }
-    if (classroom.teacherPin !== pin) {
-      res.status(401).json({ error: '교사 비밀번호(PIN)가 올바르지 않습니다.' });
-      return null;
+
+    const tokenUser = verifyTeacherToken(token);
+    if (tokenUser && classroom.ownerUsername && classroom.ownerUsername === tokenUser) {
+      return classroom;
     }
-    return classroom;
+    if (pin && classroom.teacherPin === pin) {
+      return classroom;
+    }
+    res.status(401).json({ error: '교사 비밀번호(PIN) 또는 계정 권한이 올바르지 않습니다.' });
+    return null;
   }
 
   app.post('/api/teacher/login', async (req, res) => {
