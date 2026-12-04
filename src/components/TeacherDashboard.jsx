@@ -23,10 +23,13 @@ import {
   Palette,
   Download,
   Printer,
-  ArrowLeft
+  ArrowLeft,
+  FileSpreadsheet,
+  FileText
 } from 'lucide-react';
 import { EMOTION_TEMPLATES, getTreeStage, MAP_THEMES } from '../../shared/gameConfig.js';
 import { downloadClassReportPng, openPrintableReport } from '../utils/cardExporter.js';
+import { downloadClassReportExcel, downloadClassReportMarkdown } from '../utils/reportExporter.js';
 import { apiUrl, getSocketPath } from '../utils/apiBase.js';
 
 function formatTime(iso) {
@@ -288,16 +291,34 @@ export default function TeacherDashboard({ session, hasPortal = false, onBackToP
 
         <div className="teacher-header-actions">
           <button
+            className="secondary-btn small excel-btn"
+            onClick={() => {
+              downloadClassReportExcel(data);
+              showTeacherNotice('📊 전체 결과 보고서를 엑셀(.xlsx) 파일로 저장했어요!');
+            }}
+          >
+            <FileSpreadsheet size={15} /> 엑셀(.xlsx)
+          </button>
+          <button
+            className="secondary-btn small md-btn"
+            onClick={() => {
+              downloadClassReportMarkdown(data);
+              showTeacherNotice('📝 전체 결과 보고서를 마크다운(.md) 파일로 저장했어요!');
+            }}
+          >
+            <FileText size={15} /> MD(.md)
+          </button>
+          <button
             className="secondary-btn small"
             onClick={() => {
               downloadClassReportPng(data);
               showTeacherNotice('📸 우리 반 활동 리포트 이미지(PNG)를 저장했어요!');
             }}
           >
-            <Download size={15} /> 리포트 PNG
+            <Download size={15} /> PNG
           </button>
           <button className="secondary-btn small" onClick={handlePrintClassPdf}>
-            <Printer size={15} /> PDF 인쇄
+            <Printer size={15} /> PDF
           </button>
           <button
             className={`freeze-btn ${data?.frozen ? 'frozen' : ''}`}
@@ -856,23 +877,43 @@ export default function TeacherDashboard({ session, hasPortal = false, onBackToP
               </div>
 
               <div className="report-export-card">
-                <h4>📸 학기말 학급 활동 결과 저장</h4>
+                <h4>📸 학기말 학급 전체 결과 보고서 저장</h4>
                 <p className="muted-text">
-                  학급 소통 결과와 대표 고마움 열매를 개인정보 없이 예쁜 카드 이미지(PNG)나 PDF 보고서로 저장해 학부모 안내·학급 앨범에 활용할 수 있어요.
+                  학급 요약, 학생 번호별 참여 현황, 전체 감정 편지, 선생님 선물, 비속어 경고 기록을 엑셀(.xlsx)·마크다운(.md)·이미지(PNG)·PDF로 즉시 다운로드할 수 있어요.
                 </p>
                 <div className="export-btn-row">
                   <button
                     type="button"
-                    className="primary-btn small"
+                    className="primary-btn small excel-primary"
+                    onClick={() => {
+                      downloadClassReportExcel(data);
+                      showTeacherNotice('📊 전체 결과 보고서 엑셀(.xlsx) 파일을 저장했어요!');
+                    }}
+                  >
+                    <FileSpreadsheet size={15} /> 엑셀(.xlsx) 저장
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-btn small teacher"
+                    onClick={() => {
+                      downloadClassReportMarkdown(data);
+                      showTeacherNotice('📝 전체 결과 보고서 마크다운(.md) 파일을 저장했어요!');
+                    }}
+                  >
+                    <FileText size={15} /> 마크다운(.md) 저장
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn small"
                     onClick={() => {
                       downloadClassReportPng(data);
                       showTeacherNotice('📸 학급 활동 리포트 PNG 이미지를 저장했어요!');
                     }}
                   >
-                    <Download size={15} /> 이미지(PNG) 다운로드
+                    <Download size={15} /> 이미지(PNG)
                   </button>
                   <button type="button" className="secondary-btn small" onClick={handlePrintClassPdf}>
-                    <Printer size={15} /> PDF / 인쇄 보고서
+                    <Printer size={15} /> PDF / 인쇄
                   </button>
                 </div>
               </div>
