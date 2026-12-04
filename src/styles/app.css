@@ -2650,6 +2650,132 @@ button {
   border-top: 1px solid #f1f3f5;
 }
 
+/* ================= ONLINE STUDENTS & SENT ITEMS SIDEBAR ================= */
+.sidebar-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid #f1f3f5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-section.feed-grow {
+  flex: 1;
+  min-height: 0;
+  border-bottom: none;
+}
+
+.sidebar-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #343a40;
+}
+
+.sidebar-subhead small {
+  font-size: 11px;
+  color: var(--text-sub);
+  font-weight: 600;
+}
+
+.online-roster-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.online-student-chip {
+  border: 1.5px solid #d3f9d8;
+  background: #f4fce3;
+  color: #2b2d42;
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: transform 0.12s, border-color 0.12s;
+}
+
+.online-student-chip:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #40c057;
+  background: #ebfbee;
+}
+
+.online-student-chip.mine {
+  background: #fff5f5;
+  border-color: #ffa8a8;
+  color: #c92a2a;
+  cursor: default;
+}
+
+.chip-sent {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 800;
+  color: #9c4221;
+  background: #fff3bf;
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+
+.activity-feed {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 2px;
+}
+
+.activity-row {
+  background: #f8f9fa;
+  border: 1px solid #e9ecef;
+  border-left: 4px solid #ced4da;
+  border-radius: 11px;
+  padding: 8px 10px;
+}
+
+.activity-row.type-thanks { border-left-color: #fcc419; background: #fffdf2; }
+.activity-row.type-apology { border-left-color: #ff6b6b; background: #fff8f8; }
+.activity-row.type-upset { border-left-color: #4c6ef5; background: #f5f7ff; }
+.activity-row.mine { box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.25); }
+
+.activity-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.activity-type-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.activity-type-badge.type-thanks { background: #fff3bf; color: #9c4221; }
+.activity-type-badge.type-apology { background: #ffe3e3; color: #c92a2a; }
+.activity-type-badge.type-upset { background: #edf2ff; color: #364fc7; }
+
+.activity-reconciled {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.activity-item-tag {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #343a40;
+  line-height: 1.4;
+}
+
 /* ================= RESPONSIVE ================= */
 @media (max-width: 980px) {
   .landing-grid {

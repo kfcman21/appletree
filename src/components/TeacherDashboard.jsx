@@ -505,17 +505,38 @@ export default function TeacherDashboard({ session, hasPortal = false, onBackToP
 
             <section className="panel-card">
               <div className="panel-head">
-                <h3>🗨️ 광장 실시간 말풍선 대화 ({data?.chatLogs?.length || 0})</h3>
+                <h3>🟢 실시간 접속 학생 ({data?.onlineNumbers?.length || 0}명)</h3>
+              </div>
+              <div className="online-roster-chips" style={{ marginBottom: 16 }}>
+                {(data?.onlineNumbers || []).length === 0 ? (
+                  <span className="muted-text">현재 접속 중인 학생이 없습니다.</span>
+                ) : (
+                  (data?.onlineNumbers || []).map((num) => {
+                    const st = (data?.studentRoster || []).find((s) => s.number === num);
+                    return (
+                      <span key={num} className="online-student-chip">
+                        <strong>{num}번</strong>
+                        <em className="chip-sent">💌{st?.sentCount || 0}</em>
+                      </span>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="panel-head" style={{ marginTop: 8 }}>
+                <h3>💌 최근 보낸 사람 · 항목 요약</h3>
               </div>
               <div className="teacher-chat-list">
-                {(data?.chatLogs || []).length === 0 ? (
-                  <div className="empty-state">광장 채팅 기록이 아직 없습니다.</div>
+                {(data?.messages || []).length === 0 ? (
+                  <div className="empty-state">아직 보낸 마음 항목이 없습니다.</div>
                 ) : (
-                  data.chatLogs.map((c) => (
-                    <div key={c.id} className="teacher-chat-row">
-                      <span className="chat-num">{c.studentNumber}번</span>
-                      <span className="tc-text">{c.text}</span>
-                      <span className="tm-time">{formatTime(c.createdAt)}</span>
+                  (data?.messages || []).slice(0, 30).map((m) => (
+                    <div key={m.id} className="teacher-chat-row">
+                      <span className="chat-num">{m.fromNumber}번</span>
+                      <span className="tc-text">
+                        <strong>{EMOTION_TEMPLATES[m.type]?.label || m.type}</strong> · #{m.tag || '마음'} → {m.toNumber}번
+                      </span>
+                      <span className="tm-time">{formatTime(m.createdAt)}</span>
                     </div>
                   ))
                 )}

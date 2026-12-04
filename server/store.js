@@ -906,6 +906,21 @@ class ShardedStore {
       .filter((g) => g.targetNumber === 'all' || Number(g.targetNumber) === num)
       .slice(0, 40);
 
+    // 우측 실시간 현황용: 보낸 사람 번호 + 보낸 항목(감정 유형 & 마음 스티커) 피드 (비공개 본문은 보호!)
+    const sentActivities = classroom.messages
+      .filter((m) => !m.hiddenByTeacher)
+      .slice(0, 50)
+      .map((m) => ({
+        id: m.id,
+        fromNumber: m.fromNumber,
+        toNumber: m.isPublic ? m.toNumber : null,
+        type: m.type,
+        tag: m.tag,
+        isPublic: Boolean(m.isPublic),
+        status: m.status,
+        createdAt: m.createdAt
+      }));
+
     return {
       code: classroom.code,
       name: classroom.name,
@@ -921,6 +936,7 @@ class ShardedStore {
       inbox,
       outbox,
       teacherGifts: myTeacherGifts,
+      sentActivities,
       recentChats: classroom.chatLogs.slice(0, 30).reverse()
     };
   }

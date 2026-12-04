@@ -2,17 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   Mail,
-  Send,
   AlertTriangle,
   Sparkles,
   Users,
   Award,
   LogOut,
-  Heart,
-  Smile,
   CheckCircle2,
   X,
-  MessageCircle,
   Lock,
   Download,
   Printer,
@@ -43,8 +39,6 @@ export default function StudentWorld({ session, onExit }) {
   const [avatar, setAvatar] = useState(session.avatar || 'apple');
   const [view, setView] = useState(session.initialView);
   const [players, setPlayers] = useState([]);
-  const [chatInput, setChatInput] = useState('');
-  const [chats, setChats] = useState(session.initialView?.recentChats || []);
   const [effects, setEffects] = useState([]);
   const [toast, setToast] = useState(null);
 
@@ -75,7 +69,6 @@ export default function StudentWorld({ session, onExit }) {
   const viewVersionRef = useRef(session.initialView?.version || 1);
   const avatarRef = useRef(avatar);
   const lastGiftIdRef = useRef(session.initialView?.teacherGifts?.[0]?.id || null);
-  const chatEndRef = useRef(null);
 
   avatarRef.current = avatar;
   if (view?.version) viewVersionRef.current = view.version;
@@ -154,17 +147,6 @@ export default function StudentWorld({ session, onExit }) {
     socket.on('player:emote', ({ studentNumber: num, emote, expiresAt }) => {
       setPlayers((prev) =>
         prev.map((p) => (p.studentNumber === num ? { ...p, emote, emoteExpiresAt: expiresAt } : p))
-      );
-    });
-
-    socket.on('chat:new', (entry) => {
-      setChats((prev) => [...prev.slice(-39), entry]);
-      setPlayers((prev) =>
-        prev.map((p) =>
-          p.studentNumber === entry.studentNumber
-            ? { ...p, chatText: entry.text, chatExpiresAt: Date.now() + 6000 }
-            : p
-        )
       );
     });
 
@@ -254,9 +236,6 @@ export default function StudentWorld({ session, onExit }) {
         if (data.version) viewVersionRef.current = data.version;
         if (!data.unchanged && data.view) {
           setView(data.view);
-          if (Array.isArray(data.view.recentChats)) {
-            setChats(data.view.recentChats);
-          }
           const newestGift = data.view.teacherGifts?.[0];
           if (newestGift && newestGift.id !== lastGiftIdRef.current) {
             lastGiftIdRef.current = newestGift.id;
@@ -285,10 +264,6 @@ export default function StudentWorld({ session, onExit }) {
       socket.disconnect();
     };
   }, [code, studentNumber]);
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chats]);
 
   const handleMove = (pos) => {
     latestPosRef.current = pos;
@@ -335,10 +310,6 @@ export default function StudentWorld({ session, onExit }) {
   const customBadWords = view?.customBadWords || [];
 
   // 실시간 입력 미리보기 비속어 감지 (학생에게 즉시 친절한 경고 표시)
-  const liveChatCheck = useMemo(
-    () => checkProfanity(chatInput, customBadWords),
-    [chatInput, customBadWords]
-  );
   const liveComposeCheck = useMemo(
     () => checkProfanity(composeText, customBadWords),
     [composeText, customBadWords]
@@ -366,70 +337,6 @@ export default function StudentWorld({ session, onExit }) {
     }
     return set;
   }, [view?.outbox, composeTo, composeType]);
-
-  const handleSendChat = async (e) => {
-    e.preventDefault();
-    const text = chatInput.trim();
-    if (!text) return;
-
-    if (socketConnectedRef.current) {
-      socketRef.current?.emit('student:chat', { text }, (res) => {
-        if (!res?.ok) {
-          if (res?.profanity) {
-            setWarningPopup({
-              matchedWords: res.matchedWords || [],
-              suggestion: res.suggestion,
-              warningCount: res.warningCount || 1,
-              autoMuted: res.autoMuted
-            });
-            refreshView();
-          } else {
-            showToast(res?.error || '전송할 수 없어요.', 'warn');
-          }
-          return;
-        }
-        setChatInput('');
-      });
-      return;
-    }
-
-    // Vercel Serverless REST 폴백
-    try {
-      const res = await fetch(apiUrl(`/api/student/${code}/chat`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ studentNumber, text })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.profanity) {
-          setWarningPopup({
-            matchedWords: data.matchedWords || [],
-            suggestion: data.suggestion,
-            warningCount: data.warningCount || 1,
-            autoMuted: data.autoMuted
-          });
-          refreshView();
-        } else {
-          showToast(data.error || '전송할 수 없어요.', 'warn');
-        }
-        return;
-      }
-      setChatInput('');
-      if (data.chat) {
-        setChats((prev) => [...prev.slice(-39), data.chat]);
-        setPlayers((prev) =>
-          prev.map((p) =>
-            Number(p.studentNumber) === Number(studentNumber)
-              ? { ...p, chatText: data.chat.text, chatExpiresAt: Date.now() + 6000 }
-              : p
-          )
-        );
-      }
-    } catch {
-      showToast('네트워크 연결을 확인해 주세요.', 'warn');
-    }
-  };
 
   const pickFirstUnusedTag = (targetNum, typeKey) => {
     const tags = EMOTION_TEMPLATES[typeKey]?.tags || [];
@@ -728,15 +635,15 @@ export default function StudentWorld({ session, onExit }) {
           </div>
         </div>
 
-        {/* 우측 광장 실시간 말풍선 채팅 & 이모티콘 패널 */}
+        {/* 우측: 실시간 접속 학생 번호 & 보낸 사람 항목 현황 (실시간 자유 채팅 제거) */}
         <aside className="plaza-sidebar">
           <div className="sidebar-header">
-            <MessageCircle size={17} />
-            <strong>사과숲 광장 대화</strong>
+            <Users size={17} />
+            <strong>실시간 광장 현황</strong>
             <span className="online-pill">접속 {players.length}명</span>
           </div>
 
-          <div className="emote-strip">
+          <div className="emote-strip" title="맵 위 이모티콘 표현">
             {QUICK_EMOTES.map((em) => (
               <button
                 key={em.id}
@@ -749,45 +656,76 @@ export default function StudentWorld({ session, onExit }) {
             ))}
           </div>
 
-          <div className="chat-feed">
-            {chats.length === 0 ? (
-              <div className="empty-chat">
-                따뜻한 인사 한마디로<br />사과나무 광장을 밝혀 보아요 🌱
-              </div>
-            ) : (
-              chats.map((c) => (
-                <div
-                  key={c.id}
-                  className={`chat-bubble-row ${Number(c.studentNumber) === Number(studentNumber) ? 'mine' : ''}`}
-                >
-                  <span className="chat-num">{c.studentNumber}번</span>
-                  <div className="chat-text">{c.text}</div>
-                </div>
-              ))
-            )}
-            <div ref={chatEndRef} />
+          {/* 1. 들어온 학생 번호 실시간 확인 */}
+          <div className="sidebar-section">
+            <div className="sidebar-subhead">
+              <span>🟢 들어온 학생 번호</span>
+              <small>클릭해 마음 전하기</small>
+            </div>
+            <div className="online-roster-chips">
+              {[...players]
+                .sort((a, b) => Number(a.studentNumber) - Number(b.studentNumber))
+                .map((p) => {
+                  const num = Number(p.studentNumber);
+                  const isMe = num === Number(studentNumber);
+                  const av = CHARACTER_AVATARS.find((a) => a.id === p.avatar) || CHARACTER_AVATARS[0];
+                  const sent = isMe ? Math.max(me.sentCount || 0, p.sentCount || 0) : (p.sentCount || 0);
+                  return (
+                    <button
+                      key={num}
+                      type="button"
+                      className={`online-student-chip ${isMe ? 'mine' : ''}`}
+                      onClick={() => !isMe && openComposeFor(num, 'thanks')}
+                      disabled={isMe}
+                      title={isMe ? '내 캐릭터' : `${num}번 친구에게 마음 전하기`}
+                    >
+                      <span>{av.emoji}</span>
+                      <strong>{num}번{isMe ? '(나)' : ''}</strong>
+                      <em className="chip-sent">💌{sent}</em>
+                    </button>
+                  );
+                })}
+            </div>
           </div>
 
-          {liveChatCheck.blocked && (
-            <div className="inline-profanity-warn">
-              <AlertTriangle size={14} />
-              <span>고운 말이 아닌 표현이 감지되었어요! 다시 적어 볼까요?</span>
+          {/* 2. 보낸 사람 항목 실시간 피드 */}
+          <div className="sidebar-section feed-grow">
+            <div className="sidebar-subhead">
+              <span>💌 보낸 사람 · 항목 현황</span>
+              <small>{(view?.sentActivities || []).length}건</small>
             </div>
-          )}
-
-          <form onSubmit={handleSendChat} className="chat-input-form">
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder={view?.isMuted ? '전송이 잠시 제한되었어요' : '따뜻한 말풍선 남기기...'}
-              maxLength={100}
-              disabled={view?.frozen || view?.isMuted}
-            />
-            <button type="submit" disabled={view?.frozen || view?.isMuted || !chatInput.trim()}>
-              <Send size={16} />
-            </button>
-          </form>
+            <div className="activity-feed">
+              {(view?.sentActivities || []).length === 0 ? (
+                <div className="empty-chat">
+                  아직 보낸 마음이 없어요.<br />친구에게 첫 마음을 전해 보아요 🌱
+                </div>
+              ) : (
+                (view?.sentActivities || []).map((act) => {
+                  const typeCfg = EMOTION_TEMPLATES[act.type];
+                  return (
+                    <div
+                      key={act.id}
+                      className={`activity-row type-${act.type} ${Number(act.fromNumber) === Number(studentNumber) ? 'mine' : ''}`}
+                    >
+                      <div className="activity-row-top">
+                        <span className="chat-num">{act.fromNumber}번</span>
+                        <span className={`activity-type-badge type-${act.type}`}>
+                          {typeCfg?.label || act.type}
+                        </span>
+                        {act.status === 'reconciled' && (
+                          <span className="activity-reconciled">🤝</span>
+                        )}
+                      </div>
+                      <div className="activity-item-tag">
+                        {act.tag ? `#${act.tag}` : '따뜻한 마음 전달'}
+                        {act.toNumber ? ` (${act.toNumber}번에게)` : ''}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </aside>
       </div>
 
