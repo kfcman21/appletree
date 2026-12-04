@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { CHARACTER_AVATARS, getTreeStage, MAP_CONFIG, MAP_THEMES } from '../../shared/gameConfig.js';
+import { CHARACTER_AVATARS, getTreeOrnamentCounts, getTreeStage, MAP_CONFIG, MAP_THEMES } from '../../shared/gameConfig.js';
 
 const AVATAR_MAP = Object.fromEntries(CHARACTER_AVATARS.map((a) => [a.id, a]));
 const SCALE = 30;
@@ -205,9 +205,58 @@ function createCute3DCharacter(avatarId, isMe) {
   return root;
 }
 
-// 3D 상징적 AppleTree 생성기 (Lv.1~100, 10티어 대응)
+// 공유 3D 하트 & 5각 별 ExtrudeGeometry 생성기 (Tripo3D 클레이풍 통통한 베벨!)
+let cachedHeartGeo = null;
+let cachedStarGeo = null;
+
+function getHeart3DGeometry() {
+  if (cachedHeartGeo) return cachedHeartGeo;
+  const s = new THREE.Shape();
+  s.moveTo(0, 0.25);
+  s.bezierCurveTo(0, 0.55, -0.45, 0.55, -0.45, 0.2);
+  s.bezierCurveTo(-0.45, -0.1, 0, -0.35, 0, -0.5);
+  s.bezierCurveTo(0, -0.35, 0.45, -0.1, 0.45, 0.2);
+  s.bezierCurveTo(0.45, 0.55, 0, 0.55, 0, 0.25);
+  cachedHeartGeo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.16,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 4
+  });
+  cachedHeartGeo.center();
+  return cachedHeartGeo;
+}
+
+function getStar3DGeometry() {
+  if (cachedStarGeo) return cachedStarGeo;
+  const s = new THREE.Shape();
+  const outer = 0.42;
+  const inner = 0.19;
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outer : inner;
+    const a = (i * Math.PI) / 5 - Math.PI / 2;
+    const x = Math.cos(a) * r;
+    const y = -Math.sin(a) * r;
+    if (i === 0) s.moveTo(x, y);
+    else s.lineTo(x, y);
+  }
+  s.closePath();
+  cachedStarGeo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelThickness: 0.07,
+    bevelSize: 0.05,
+    bevelSegments: 3
+  });
+  cachedStarGeo.center();
+  return cachedStarGeo;
+}
+
+// 3D 상징적 AppleTree 생성기 (Lv.1~100, 레벨에 따라 사과·하트·별 개수 증가!)
 function create3DAppleTree(stageInfo, theme, publicFruits) {
   const group = new THREE.Group();
+  const level = stageInfo?.level || 1;
   const tier = stageInfo?.tier || 1;
   const scale = 0.86 + (tier - 1) * 0.048;
 
@@ -285,43 +334,90 @@ function create3DAppleTree(stageInfo, theme, publicFruits) {
     canopy.add(snowCap);
   }
 
-  // 나무 주변 3D 반짝 사과 열매들
-  const fruitSlots = [
-    [-2.2, -0.3, 1.6], [2.1, -0.2, 1.4], [-1.5, 1.2, 1.8], [1.6, 1.1, 1.7],
-    [0, 2.1, 1.8], [-2.5, 0.3, -0.7], [2.4, 0.4, -0.8], [-1.2, 1.5, -1.7],
-    [1.4, 1.4, -1.6], [0, -0.4, 2.5], [-0.9, -0.5, 2.2], [1.1, -0.4, 2.1],
-    [-2.0, 1.1, 0.4], [2.0, 1.1, 0.3], [0, 2.8, 0.9]
-  ];
-  const fruitCount = Math.min(fruitSlots.length, Math.max(tier + 2, publicFruits.length));
+  // 레벨(Lv.1~100)에 따라 사과·하트·별 개수가 달라지도록 배치!
+  const { appleCount, heartCount, starCount } = getTreeOrnamentCounts(level);
 
   const redAppleMat = clayMat('#ff4d4f', { roughness: 0.22, metalness: 0.08, emissive: '#ff4d4f', emissiveIntensity: 0.14 });
-  const goldAppleMat = clayMat('#ffd43b', { roughness: 0.2, metalness: 0.22, emissive: '#fcc419', emissiveIntensity: 0.2 });
+  const goldAppleMat = clayMat('#ffd43b', { roughness: 0.2, metalness: 0.22, emissive: '#fcc419', emissiveIntensity: 0.22 });
   const leafSmallMat = clayMat('#40c057', { roughness: 0.4 });
-  const fruitMeshes = [];
+  const pinkHeartMat = clayMat('#ff6b9d', { roughness: 0.25, metalness: 0.1, emissive: '#ff4d8d', emissiveIntensity: 0.32 });
+  const yellowHeartMat = clayMat('#ffe066', { roughness: 0.25, metalness: 0.12, emissive: '#fcc419', emissiveIntensity: 0.3 });
+  const starGoldMat = clayMat('#ffe066', { roughness: 0.18, metalness: 0.35, emissive: '#ffd43b', emissiveIntensity: 0.55 });
 
-  for (let i = 0; i < fruitCount; i++) {
-    const [fx, fy, fz] = fruitSlots[i];
-    const fruitData = publicFruits[i];
-    const isGold = fruitData ? fruitData.type === 'thanks' : i % 2 === 0;
+  const fruitMeshes = [];
+  const spinOrnaments = [];
+  const goldenAngle = 2.399963229728653; // 약 137.5도 (겹치지 않는 균등 구면 분포)
+
+  // 1) 3D 사과 열매 (레벨에 따라 1개 ~ 32개)
+  const appleGeo = new THREE.SphereGeometry(0.34, 16, 14);
+  const leafGeo = new THREE.SphereGeometry(0.13, 10, 8);
+  for (let i = 0; i < appleCount; i++) {
+    const t = (i + 0.5) / Math.max(appleCount, 1);
+    const phi = Math.acos(1 - 1.55 * t); // 수관 윗부분~중하단
+    const theta = i * goldenAngle;
+    const rad = (2.25 + (i % 3) * 0.22) * scale;
+    const fx = Math.sin(phi) * Math.cos(theta) * rad;
+    const fy = (Math.cos(phi) * 1.95 + 0.55) * scale;
+    const fz = Math.sin(phi) * Math.sin(theta) * rad;
+
+    const fruitData = publicFruits?.[i];
+    const isGold = fruitData ? fruitData.type === 'thanks' : i % 3 === 1;
 
     const appleGrp = new THREE.Group();
-    const ball = new THREE.Mesh(
-      new THREE.SphereGeometry(0.36, 18, 16),
-      isGold ? goldAppleMat : redAppleMat
-    );
+    const ball = new THREE.Mesh(appleGeo, isGold ? goldAppleMat : redAppleMat);
     ball.scale.set(1.06, 0.95, 1.06);
     ball.castShadow = true;
 
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), leafSmallMat);
+    const leaf = new THREE.Mesh(leafGeo, leafSmallMat);
     leaf.scale.set(1.3, 0.35, 0.7);
-    leaf.position.set(0.12, 0.36, 0);
+    leaf.position.set(0.12, 0.34, 0);
     leaf.rotation.z = -0.35;
 
     appleGrp.add(ball, leaf);
-    appleGrp.position.set(fx * scale, fy * scale, fz * scale);
-    appleGrp.userData = { baseY: fy * scale, phase: i * 0.7 };
+    appleGrp.position.set(fx, fy, fz);
+    appleGrp.userData = { baseY: fy, phase: i * 0.65 };
     canopy.add(appleGrp);
     fruitMeshes.push(appleGrp);
+  }
+
+  // 2) 3D 입체 하트 장식 (Lv.3부터 최대 16개)
+  const heartGeo = getHeart3DGeometry();
+  for (let i = 0; i < heartCount; i++) {
+    const theta = i * goldenAngle + 0.85;
+    const yRatio = ((i + 0.5) / Math.max(heartCount, 1)) * 1.15 - 0.1;
+    const rad = (2.68 + (i % 2) * 0.28) * scale;
+    const hx = Math.cos(theta) * rad;
+    const hy = (0.15 + yRatio * 2.15) * scale;
+    const hz = Math.sin(theta) * rad;
+
+    const heartMesh = new THREE.Mesh(heartGeo, i % 2 === 0 ? pinkHeartMat : yellowHeartMat);
+    heartMesh.scale.setScalar(0.68 * scale);
+    heartMesh.position.set(hx, hy, hz);
+    heartMesh.lookAt(hx * 2, hy, hz * 2);
+    heartMesh.castShadow = true;
+    heartMesh.userData = { baseY: hy, phase: i * 0.9 + 1.2, spinSpeed: 0.9 };
+    canopy.add(heartMesh);
+    fruitMeshes.push(heartMesh);
+    spinOrnaments.push(heartMesh);
+  }
+
+  // 3) 3D 입체 반짝 별 장식 (Lv.5부터 최대 18개, 나무 상단 왕관 & 주변 공중 회전!)
+  const starGeo = getStar3DGeometry();
+  for (let i = 0; i < starCount; i++) {
+    const theta = (Math.PI * 2 * i) / Math.max(starCount, 1) + 0.3;
+    const isCrown = i % 3 === 0;
+    const rad = (isCrown ? 1.55 : 3.05 + (i % 2) * 0.35) * scale;
+    const sx = Math.cos(theta) * rad;
+    const sy = (isCrown ? 3.25 + (i % 2) * 0.45 : 1.55 + (i % 3) * 0.65) * scale;
+    const sz = Math.sin(theta) * rad;
+
+    const starMesh = new THREE.Mesh(starGeo, starGoldMat);
+    starMesh.scale.setScalar((isCrown ? 0.82 : 0.65) * scale);
+    starMesh.position.set(sx, sy, sz);
+    starMesh.userData = { baseY: sy, phase: i * 1.1, spinSpeed: 1.8 };
+    canopy.add(starMesh);
+    fruitMeshes.push(starMesh);
+    spinOrnaments.push(starMesh);
   }
 
   // 나무 중앙 따뜻한 빛 (Tier 5+ 또는 밤 테마)
@@ -333,7 +429,7 @@ function create3DAppleTree(stageInfo, theme, publicFruits) {
   }
 
   group.add(canopy);
-  group.userData = { canopy, fruitMeshes, isInteractive: 'tree' };
+  group.userData = { canopy, fruitMeshes, spinOrnaments, isInteractive: 'tree' };
   return group;
 }
 
@@ -895,12 +991,15 @@ export default function AppleTreeMap3D({
         }
       }
 
-      // 3. 사과나무 & 우체통 하트 부드러운 애니메이션
+      // 3. 사과나무 & 사과·하트·별·우체통 부드러운 애니메이션
       const treeChild = treeAnchor.children[0];
       if (treeChild?.userData?.canopy) {
         treeChild.userData.canopy.rotation.z = Math.sin(now / 1200) * 0.025;
         treeChild.userData.fruitMeshes?.forEach((f) => {
-          f.position.y = f.userData.baseY + Math.sin(now / 650 + f.userData.phase) * 0.06;
+          f.position.y = f.userData.baseY + Math.sin(now / 650 + f.userData.phase) * 0.07;
+        });
+        treeChild.userData.spinOrnaments?.forEach((o) => {
+          o.rotation.y = (now / 1000) * (o.userData.spinSpeed || 1.2) + o.userData.phase;
         });
       }
       const fh = sceneCtxRef.current?.landmarks?.userData?.floatHeart;

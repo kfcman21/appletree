@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CHARACTER_AVATARS, getTreeStage, MAP_CONFIG, MAP_THEMES } from '../../shared/gameConfig.js';
+import { CHARACTER_AVATARS, getTreeOrnamentCounts, getTreeStage, MAP_CONFIG, MAP_THEMES } from '../../shared/gameConfig.js';
 
 const AVATAR_MAP = Object.fromEntries(CHARACTER_AVATARS.map((a) => [a.id, a]));
 
@@ -369,64 +369,66 @@ function drawSymbolicAppleTree(ctx, treeInfo, publicFruits, theme, now) {
   ctx.arc(x - 18 + sway * 0.6, y - 108 * scale, 26 * scale, 0, Math.PI * 2);
   ctx.fill();
 
-  // 나무 위 사과/꽃/황금열매 배치
-  const fruitSlots = [
-    [-58, -56], [54, -52], [-32, -98], [34, -95], [0, -124],
-    [-16, -64], [20, -68], [-74, -36], [70, -34], [-48, -82],
-    [48, -80], [0, -88], [-28, -42], [32, -40], [0, -45]
-  ];
+  // 레벨(Lv.1~100)에 따라 사과·하트·별 개수 동적 렌더링!
+  const { appleCount, heartCount, starCount } = getTreeOrnamentCounts(level);
 
-  const fruitCount = Math.min(fruitSlots.length, Math.max(tier + 2, publicFruits.length));
+  // 1) 사과 열매 (Lv.1=1개 ~ Lv.100=32개)
+  const goldenAng = 2.3999632;
+  for (let i = 0; i < appleCount; i++) {
+    const r = (18 + Math.sqrt((i + 0.5) / Math.max(appleCount, 1)) * 68) * scale;
+    const ang = i * goldenAng;
+    const px = x + Math.cos(ang) * r + sway;
+    const py = y - 80 * scale + Math.sin(ang) * r * 0.72 + Math.sin(now / 500 + i) * 2;
+    const isGold = i % 3 === 1;
 
-  for (let i = 0; i < fruitCount; i++) {
-    const [fx, fy] = fruitSlots[i];
-    const fruitData = publicFruits[i];
-    const px = x + fx * scale + sway;
-    const py = y + fy * scale + Math.sin(now / 500 + i) * 2;
+    ctx.fillStyle = isGold ? 'rgba(255, 224, 102, 0.45)' : 'rgba(255, 107, 107, 0.45)';
+    ctx.beginPath();
+    ctx.arc(px, py, 11.5, 0, Math.PI * 2);
+    ctx.fill();
 
-    if (tier === 1 && !fruitData) {
-      // 새싹/꽃봉오리
-      ctx.font = '16px sans-serif';
-      ctx.fillText('🌱', px, py);
-    } else if (tier <= 3 && !fruitData) {
-      ctx.font = '18px sans-serif';
-      ctx.fillText('🌸', px, py);
-    } else {
-      const isThanks = fruitData ? fruitData.type === 'thanks' : i % 2 === 0;
-      const isReconciled = fruitData?.isReconciledFruit;
+    ctx.fillStyle = isGold ? '#ffd43b' : '#ff4d4f';
+    ctx.strokeStyle = isGold ? '#e67700' : '#a61e4d';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(px, py, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
 
-      // 반짝이는 열매 광채
-      ctx.fillStyle = isThanks ? 'rgba(255, 224, 102, 0.45)' : 'rgba(255, 107, 107, 0.45)';
-      ctx.beginPath();
-      ctx.arc(px, py, 13, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
+    ctx.beginPath();
+    ctx.arc(px - 2.5, py - 2.5, 2.2, 0, Math.PI * 2);
+    ctx.fill();
 
-      // 사과 몸통
-      ctx.fillStyle = isThanks ? '#ffd43b' : '#ff4d4f';
-      ctx.strokeStyle = isThanks ? '#e67700' : '#a61e4d';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(px, py, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+    ctx.fillStyle = '#2f9e44';
+    ctx.beginPath();
+    ctx.ellipse(px + 2.5, py - 9, 3.6, 2, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-      // 사과 광택
-      ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      ctx.beginPath();
-      ctx.arc(px - 3, py - 3, 2.5, 0, Math.PI * 2);
-      ctx.fill();
+  // 2) 하트 장식 (Lv.3부터 최대 16개)
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < heartCount; i++) {
+    const ang = (Math.PI * 2 * i) / Math.max(heartCount, 1) + 0.4;
+    const r = (74 + (i % 2) * 14) * scale;
+    const hx = x + Math.cos(ang) * r + sway;
+    const hy = y - 82 * scale + Math.sin(ang) * r * 0.72 + Math.sin(now / 420 + i) * 3;
+    ctx.font = `${15 + (i % 2) * 2}px sans-serif`;
+    ctx.fillText(i % 2 === 0 ? '💖' : '💛', hx, hy);
+  }
 
-      // 꼭지 & 잎
-      ctx.fillStyle = '#2f9e44';
-      ctx.beginPath();
-      ctx.ellipse(px + 3, py - 10, 4, 2.2, -0.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (isReconciled) {
-        ctx.font = '10px sans-serif';
-        ctx.fillText('✨', px + 9, py - 6);
-      }
-    }
+  // 3) 반짝이는 별 장식 (Lv.5부터 최대 18개, 나무 위쪽과 주변 공중에 떠서 반짝임!)
+  for (let i = 0; i < starCount; i++) {
+    const ang = (Math.PI * 2 * i) / Math.max(starCount, 1) + now / 9000;
+    const rx = (94 + (i % 2) * 16) * scale;
+    const ry = (76 + (i % 3) * 12) * scale;
+    const sx = x + Math.cos(ang) * rx + sway * 0.5;
+    const sy = y - 92 * scale + Math.sin(ang) * ry + Math.sin(now / 360 + i) * 3.5;
+    ctx.save();
+    ctx.globalAlpha = 0.72 + 0.28 * Math.abs(Math.sin(now / 350 + i));
+    ctx.font = `${14 + (i % 3) * 2}px sans-serif`;
+    ctx.fillText(i % 4 === 0 ? '✨' : '⭐', sx, sy);
+    ctx.restore();
   }
 
   // AppleTree 푯말

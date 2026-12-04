@@ -23,6 +23,7 @@ import {
   CHARACTER_AVATARS,
   EMOTION_TEMPLATES,
   getStudentBadges,
+  getTreeOrnamentCounts,
   getTreeStage,
   MAP_THEMES,
   MAX_TREE_LEVEL,
@@ -465,6 +466,7 @@ export default function StudentWorld({ session, onExit }) {
   const classPoints = view?.classPoints || { applePoints: 0, happinessPoints: 0 };
   const totalClassPoints = classPoints.applePoints + classPoints.happinessPoints;
   const treeStage = getTreeStage(totalClassPoints);
+  const treeOrnaments = getTreeOrnamentCounts(treeStage.current.level);
   const me = view?.me || { applePoints: 0, happinessPoints: 0, warningCount: 0 };
   const badges = getStudentBadges(me);
   const pendingInboxCount = (view?.inbox || []).filter((m) => m.status !== 'reconciled').length;
@@ -1129,6 +1131,11 @@ export default function StudentWorld({ session, onExit }) {
                   ) : (
                     <span>👑 최고 레벨 Lv.100 달성!</span>
                   )}
+                </div>
+                <div className="tree-ornament-badges">
+                  <span>🍎 나무 사과 <strong>{treeOrnaments.appleCount}개</strong></span>
+                  <span>💖 나무 하트 <strong>{treeOrnaments.heartCount}개</strong></span>
+                  <span>⭐ 나무 별 <strong>{treeOrnaments.starCount}개</strong></span>
                 </div>
               </div>
             </div>

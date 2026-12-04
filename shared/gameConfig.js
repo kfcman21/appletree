@@ -67,6 +67,18 @@ export function getTreeStage(totalPoints) {
   return { current, next, progress, maxLevel: MAX_TREE_LEVEL };
 }
 
+// 레벨(Lv.1~100)에 따라 사과나무에 열리는 사과·하트·별 개수 계산
+export function getTreeOrnamentCounts(level) {
+  const lv = Math.max(1, Math.min(MAX_TREE_LEVEL, Math.floor(Number(level) || 1)));
+  // 사과: Lv.1(1개) ~ Lv.10(10개) 매 레벨 +1, 이후 Lv.100까지 최대 32개
+  const appleCount = Math.min(32, lv <= 10 ? lv : 10 + Math.floor((lv - 10) * 0.25));
+  // 하트: Lv.3부터 생성, 레벨 상승에 따라 최대 16개
+  const heartCount = lv < 3 ? 0 : Math.min(16, 1 + Math.floor((lv - 3) / 6));
+  // 별: Lv.5부터 생성, 레벨 상승에 따라 최대 18개
+  const starCount = lv < 5 ? 0 : Math.min(18, 1 + Math.floor((lv - 5) / 5.5));
+  return { appleCount, heartCount, starCount };
+}
+
 export function getStudentBadges(stats = {}) {
   const { applePoints = 0, happinessPoints = 0, sentCount = 0, reconciledCount = 0 } = stats;
   const badges = [];
