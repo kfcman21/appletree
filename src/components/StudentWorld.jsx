@@ -477,7 +477,10 @@ export default function StudentWorld({ session, onExit }) {
 
   const onlineSet = useMemo(() => new Set(players.map((p) => Number(p.studentNumber))), [players]);
 
-  const sentActivities = view?.sentActivities || [];
+  const sentActivities = useMemo(
+    () => (view?.sentActivities || []).filter((a) => Number(a.fromNumber) === Number(studentNumber)),
+    [view?.sentActivities, studentNumber]
+  );
   const unsentNumbers = useMemo(() => {
     const raw = Array.isArray(view?.unsentNumbers) ? view.unsentNumbers : [];
     // 현재 접속 중인데 아직 안 보낸 학생을 위쪽으로 정렬
@@ -495,10 +498,6 @@ export default function StudentWorld({ session, onExit }) {
   const myPendingInbox = useMemo(
     () => (view?.inbox || []).filter((m) => m.status !== 'reconciled'),
     [view?.inbox]
-  );
-  const allRepliedActivities = useMemo(
-    () => sentActivities.filter((a) => a.status === 'reconciled'),
-    [sentActivities]
   );
 
   const handleDownloadMyCard = () => {
@@ -691,7 +690,7 @@ export default function StudentWorld({ session, onExit }) {
               className={`side-kpi-btn ${sidebarTab === 'sent' ? 'active' : ''}`}
               onClick={() => setSidebarTab('sent')}
             >
-              <span>💌 보낸 내용</span>
+              <span>💌 내 보낸 내용</span>
               <strong>{sentActivities.length}건</strong>
             </button>
             <button
@@ -708,7 +707,7 @@ export default function StudentWorld({ session, onExit }) {
               onClick={() => setSidebarTab('replies')}
             >
               <span>💬 답장 현황</span>
-              <strong>{myRepliedOutbox.length}/{allRepliedActivities.length}</strong>
+              <strong>{myRepliedOutbox.length}건</strong>
             </button>
           </div>
 
@@ -758,30 +757,25 @@ export default function StudentWorld({ session, onExit }) {
             </div>
           </div>
 
-          {/* 탭 1: 실시간 보낸 내용 */}
+          {/* 탭 1: 내가 실시간 보낸 내용 (다른 사람 내용은 비공개!) */}
           {sidebarTab === 'sent' && (
             <div className="sidebar-section feed-grow">
               <div className="sidebar-subhead">
-                <span>💌 실시간 보낸 내용</span>
-                <small>최신순 {sentActivities.length}건</small>
+                <span>💌 내가 보낸 내용 (나만 보기)</span>
+                <small>{sentActivities.length}건</small>
               </div>
               <div className="activity-feed">
                 {sentActivities.length === 0 ? (
                   <div className="empty-chat">
-                    아직 보낸 마음이 없어요.<br />친구에게 첫 마음을 전해 보아요 🌱
+                    아직 내가 보낸 마음이 없어요.<br />친구에게 첫 마음을 전해 보아요 🌱
                   </div>
                 ) : (
                   sentActivities.map((act) => {
                     const typeCfg = EMOTION_TEMPLATES[act.type];
                     return (
-                      <div
-                        key={act.id}
-                        className={`activity-row type-${act.type} ${act.isMine ? 'mine' : ''}`}
-                      >
+                      <div key={act.id} className={`activity-row type-${act.type} mine`}>
                         <div className="activity-row-top">
-                          <span className="chat-num">
-                            {act.fromNumber}번{act.toNumber ? ` → ${act.toNumber}번` : ''}
-                          </span>
+                          <span className="chat-num">{act.toNumber}번 친구에게</span>
                           <span className={`activity-type-badge type-${act.type}`}>
                             {typeCfg?.label || act.type}
                           </span>
@@ -790,11 +784,7 @@ export default function StudentWorld({ session, onExit }) {
                           )}
                         </div>
                         {act.tag && <div className="activity-item-tag">#{act.tag}</div>}
-                        {act.content ? (
-                          <p className="activity-body-text">{act.content}</p>
-                        ) : (
-                          <p className="activity-body-secret">🔒 1:1 비공개 마음 전달됨</p>
-                        )}
+                        <p className="activity-body-text">{act.content}</p>
                         {act.replyText && (
                           <div className="activity-inline-reply">💬 답장: {act.replyText}</div>
                         )}
@@ -852,7 +842,7 @@ export default function StudentWorld({ session, onExit }) {
             </div>
           )}
 
-          {/* 탭 3: 답장 온 현황 대시보드 */}
+          {/* 탭 3: 내 답장 온 현황 대시보드 (나와 관련된 답장만 표시!) */}
           {sidebarTab === 'replies' && (
             <div className="sidebar-section feed-grow">
               <div className="reply-dash-summary">
@@ -865,8 +855,8 @@ export default function StudentWorld({ session, onExit }) {
                   <strong>{myPendingInbox.length}건</strong>
                 </div>
                 <div className="rds-card total">
-                  <span>우리 반 화해·답장</span>
-                  <strong>{allRepliedActivities.length}건</strong>
+                  <span>답장 대기 중</span>
+                  <strong>{Math.max(0, sentActivities.length - myRepliedOutbox.length)}건</strong>
                 </div>
               </div>
 
@@ -903,30 +893,6 @@ export default function StudentWorld({ session, onExit }) {
                       </div>
                       <div className="activity-item-tag">내가 보낸 항목: #{m.tag || '마음'}</div>
                       <div className="activity-inline-reply">💬 “{m.replyText}”</div>
-                    </div>
-                  ))
-                )}
-
-                <div className="sidebar-subhead" style={{ marginTop: 8 }}>
-                  <span>🌳 우리 반 전체 답장·화해 완료 ({allRepliedActivities.length})</span>
-                </div>
-                {allRepliedActivities.length === 0 ? (
-                  <div className="reply-empty-mini">
-                    아직 화해·답장이 완료된 편지가 없어요.
-                  </div>
-                ) : (
-                  allRepliedActivities.map((act) => (
-                    <div key={act.id} className={`activity-row type-${act.type}`}>
-                      <div className="activity-row-top">
-                        <span className="chat-num">
-                          {act.fromNumber}번{act.toNumber ? ` ↔ ${act.toNumber}번` : ''}
-                        </span>
-                        <span className="activity-reconciled">🤝 완료</span>
-                      </div>
-                      <div className="activity-item-tag">#{act.tag || '마음 나누기'}</div>
-                      {act.replyText && (
-                        <div className="activity-inline-reply">💬 {act.replyText}</div>
-                      )}
                     </div>
                   ))
                 )}

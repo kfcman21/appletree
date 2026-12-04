@@ -942,29 +942,25 @@ class ShardedStore {
       .filter((g) => g.targetNumber === 'all' || Number(g.targetNumber) === num)
       .slice(0, 40);
 
-    // 우측 실시간 현황용: 보낸 사람 번호 + 보낸 항목/내용 + 답장 현황 (타인의 1:1 비밀 편지 본문은 보호!)
+    // 우측 실시간 현황용: 오직 '내가 보낸 내용'만 반환 (다른 사람의 보낸 내용·항목 완전 비노출!)
     const sentActivities = classroom.messages
-      .filter((m) => !m.hiddenByTeacher)
+      .filter((m) => !m.hiddenByTeacher && Number(m.fromNumber) === num)
       .slice(0, 60)
-      .map((m) => {
-        const canReadBody =
-          Boolean(m.isPublic) || Number(m.fromNumber) === num || Number(m.toNumber) === num;
-        return {
-          id: m.id,
-          fromNumber: m.fromNumber,
-          toNumber: canReadBody ? m.toNumber : null,
-          type: m.type,
-          tag: m.tag,
-          content: canReadBody ? m.content : '',
-          replyText: canReadBody && m.replyText ? m.replyText : '',
-          isPublic: Boolean(m.isPublic),
-          isMine: Number(m.fromNumber) === num,
-          isToMe: Number(m.toNumber) === num,
-          status: m.status,
-          createdAt: m.createdAt,
-          reconciledAt: m.reconciledAt || null
-        };
-      });
+      .map((m) => ({
+        id: m.id,
+        fromNumber: m.fromNumber,
+        toNumber: m.toNumber,
+        type: m.type,
+        tag: m.tag,
+        content: m.content,
+        replyText: m.replyText || '',
+        isPublic: Boolean(m.isPublic),
+        isMine: true,
+        isToMe: false,
+        status: m.status,
+        createdAt: m.createdAt,
+        reconciledAt: m.reconciledAt || null
+      }));
 
     // 아직 한 번도 마음을 보내지 않은 학생 번호 리스트 (1~studentCount)
     const unsentNumbers = [];
@@ -975,10 +971,8 @@ class ShardedStore {
       }
     }
 
-    // 전체 화해/답장 완료 건수 통계
-    const repliedTotalCount = classroom.messages.filter(
-      (m) => !m.hiddenByTeacher && m.status === 'reconciled'
-    ).length;
+    // 내가 보낸 편지 중 답장/화해가 온 건수
+    const repliedTotalCount = sentActivities.filter((m) => m.status === 'reconciled').length;
 
     return {
       code: classroom.code,
