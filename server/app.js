@@ -43,7 +43,7 @@ export function pruneStalePlayers(code) {
   const map = getRoomPlayersMap(code);
   const now = Date.now();
   for (const [num, p] of map.entries()) {
-    if (!p.socketId && now - (p.lastHeartbeatAt || 0) > 18_000) {
+    if (!p.socketId && now - (p.lastHeartbeatAt || 0) > 45_000) {
       map.delete(num);
     }
   }
@@ -67,6 +67,22 @@ export function getOnlineStudentNumbers(code) {
   return Array.from(map.keys())
     .map(Number)
     .sort((a, b) => a - b);
+}
+
+// 멀티 서버리스 인스턴스 환경에서도 접속자 목록이 깜빡이지 않도록 Redis 단일 소스 조회
+export async function getOnlineStudentNumbersAsync(code) {
+  const upper = String(code).toUpperCase();
+  const localNums = getOnlineStudentNumbers(upper);
+  if (!store.hasRemoteKV()) return localNums;
+
+  const distributed = await store.getDistributedPresence(upper);
+  if (!Array.isArray(distributed)) return localNums;
+
+  const merged = new Set(localNums);
+  for (const p of distributed) {
+    if (p?.studentNumber != null) merged.add(Number(p.studentNumber));
+  }
+  return Array.from(merged).sort((a, b) => a - b);
 }
 
 export function getRoomPlayersList(code) {
@@ -184,7 +200,7 @@ export function createExpressApp(hooks = {}) {
     const token = createTeacherToken(result.teacher.username);
     const classes = await store.getTeacherClassSummaries(
       result.teacher.username,
-      (c) => getOnlineStudentNumbers(c).length
+      async (c) => (await getOnlineStudentNumbersAsync(c)).length
     );
     res.status(201).json({ token, teacher: result.teacher, classes });
   });
@@ -200,7 +216,7 @@ export function createExpressApp(hooks = {}) {
     const token = createTeacherToken(teacher.username);
     const classes = await store.getTeacherClassSummaries(
       teacher.username,
-      (c) => getOnlineStudentNumbers(c).length
+      async (c) => (await getOnlineStudentNumbersAsync(c)).length
     );
     res.json({ token, teacher, classes });
   });
@@ -219,7 +235,7 @@ export function createExpressApp(hooks = {}) {
     }
     const classes = await store.getTeacherClassSummaries(
       username,
-      (c) => getOnlineStudentNumbers(c).length
+      async (c) => (await getOnlineStudentNumbersAsync(c)).length
     );
     res.json({ teacher, classes });
   });
@@ -287,9 +303,47 @@ export function createExpressApp(hooks = {}) {
       });
     }
     store.registerStudent(classroom.code, num, avatar || 'apple');
+
+    // 입장 즉시 프레즌스 등록 (교사 대시보드에 지체 없이 접속 표시)
+    const spawn = computeSpawnPoint(num);
+    const joinPlayer = {
+      socketId: null,
+      studentNumber: num,
+      avatar: avatar || 'apple',
+      x: spawn.x,
+      y: spawn.y,
+      facing: 'down',
+      walking: false,
+      chatText: '',
+      chatExpiresAt: 0,
+      emote: '',
+      emoteExpiresAt: 0,
+      lastHeartbeatAt: Date.now()
+    };
+    getRoomPlayersMap(classroom.code).set(num, joinPlayer);
+    if (store.hasRemoteKV()) {
+      await store.syncDistributedPresence(classroom.code, joinPlayer);
+    }
+
     const view = store.getStudentView(classroom.code, num);
     onTeacherUpdate(classroom.code);
     res.json(view);
+  });
+
+  // 학생: 명시적 퇴장 (나가기 클릭 / 브라우저 닫기 sendBeacon)
+  app.post('/api/student/:code/leave', async (req, res) => {
+    const code = String(req.params.code).toUpperCase();
+    const num = Number(req.body?.studentNumber);
+    if (Number.isInteger(num) && num > 0) {
+      const map = roomPlayersByNum.get(code);
+      if (map) {
+        map.delete(num);
+        if (map.size === 0) roomPlayersByNum.delete(code);
+      }
+      await store.removeDistributedPresence(code, num);
+      onTeacherUpdate(code);
+    }
+    res.json({ ok: true });
   });
 
   // 학생: 최신 상태 동기화 (버전 비교로 변경 없으면 초경량 응답)
@@ -636,14 +690,14 @@ export function createExpressApp(hooks = {}) {
   app.post('/api/teacher/login', async (req, res) => {
     const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.get('/api/teacher/:code/dashboard', async (req, res) => {
     const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
 
-    const onlineNumbers = getOnlineStudentNumbers(classroom.code);
+    const onlineNumbers = await getOnlineStudentNumbersAsync(classroom.code);
     const clientVersion = Number(req.query.v || 0);
     if (clientVersion > 0 && clientVersion === (classroom.version || 1)) {
       return res.json({
@@ -662,7 +716,7 @@ export function createExpressApp(hooks = {}) {
     store.toggleMuteStudent(classroom.code, Number(studentNumber), Boolean(muted));
     onStudentModeration(classroom.code, { studentNumber: Number(studentNumber), muted: Boolean(muted) });
     onTeacherUpdate(classroom.code);
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.post('/api/teacher/:code/reset-warnings', async (req, res) => {
@@ -672,7 +726,7 @@ export function createExpressApp(hooks = {}) {
     store.resetStudentWarnings(classroom.code, Number(studentNumber));
     onStudentModeration(classroom.code, { studentNumber: Number(studentNumber), muted: false, warningReset: true });
     onTeacherUpdate(classroom.code);
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.post('/api/teacher/:code/freeze', async (req, res) => {
@@ -680,7 +734,7 @@ export function createExpressApp(hooks = {}) {
     if (!classroom) return;
     store.toggleFreeze(classroom.code, Boolean(req.body?.frozen));
     onClassStateChanged(classroom.code);
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.post('/api/teacher/:code/bad-words', async (req, res) => {
@@ -688,7 +742,7 @@ export function createExpressApp(hooks = {}) {
     if (!classroom) return;
     store.updateCustomBadWords(classroom.code, req.body?.words || []);
     onClassStateChanged(classroom.code);
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.post('/api/teacher/:code/messages/:messageId/hide', async (req, res) => {
@@ -697,7 +751,7 @@ export function createExpressApp(hooks = {}) {
     store.toggleHideMessage(classroom.code, req.params.messageId, Boolean(req.body?.hidden));
     onMessagesRefresh(classroom.code, { moderated: true });
     onTeacherUpdate(classroom.code);
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.post('/api/teacher/:code/theme', async (req, res) => {
@@ -706,7 +760,7 @@ export function createExpressApp(hooks = {}) {
     const updated = store.setTheme(classroom.code, req.body?.theme);
     if (!updated) return res.status(400).json({ error: '지원하지 않는 테마입니다.' });
     onClassStateChanged(classroom.code);
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+    res.json(store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code)));
   });
 
   app.post('/api/teacher/:code/gift', async (req, res) => {
@@ -734,7 +788,7 @@ export function createExpressApp(hooks = {}) {
     res.status(201).json({
       ok: true,
       gift: result.gift,
-      dashboard: store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code))
+      dashboard: store.getTeacherView(classroom.code, await getOnlineStudentNumbersAsync(classroom.code))
     });
   });
 

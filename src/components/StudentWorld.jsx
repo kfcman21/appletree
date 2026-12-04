@@ -194,7 +194,7 @@ export default function StudentWorld({ session, onExit }) {
       }
     });
 
-    // Serverless(Vercel) 적응형 지터 Heartbeat + 버전 델타 동기화 (2,000명 동시 접속 최적화)
+    // Serverless(Vercel) 안정형 Heartbeat + 백그라운드 Keepalive (로그아웃↔로그인 깜빡임 원천 제거!)
     let cancelled = false;
     let pollTimer = null;
     let errorBackoff = 0;
@@ -202,16 +202,18 @@ export default function StudentWorld({ session, onExit }) {
     const scheduleNextHeartbeat = (immediate = false) => {
       if (cancelled) return;
       if (pollTimer) clearTimeout(pollTimer);
+      const isHidden = document.hidden;
       const isIdle = Date.now() - lastMoveTimeRef.current > 8000;
-      const baseMs = immediate ? 600 : isIdle ? 4200 : 2000;
-      const jitterMs = Math.floor(Math.random() * 650);
-      const backoffMs = Math.min(8000, errorBackoff * 1500);
+      // 탭이 백그라운드여도 15초마다 Keepalive 전송 (서버 TTL 45초이므로 절대 끊기지 않음!)
+      const baseMs = immediate ? 400 : isHidden ? 15000 : isIdle ? 4200 : 2200;
+      const jitterMs = Math.floor(Math.random() * 500);
+      const backoffMs = Math.min(6000, errorBackoff * 1500);
       pollTimer = setTimeout(doHeartbeat, baseMs + jitterMs + backoffMs);
     };
 
     const doHeartbeat = async () => {
       if (cancelled) return;
-      if (socketConnectedRef.current || document.hidden) {
+      if (socketConnectedRef.current) {
         scheduleNextHeartbeat();
         return;
       }
@@ -227,13 +229,15 @@ export default function StudentWorld({ session, onExit }) {
           })
         });
         if (!res.ok) {
-          errorBackoff = Math.min(5, errorBackoff + 1);
+          errorBackoff = Math.min(4, errorBackoff + 1);
           scheduleNextHeartbeat();
           return;
         }
         errorBackoff = 0;
         const data = await res.json();
-        if (Array.isArray(data.players)) setPlayers(data.players);
+        if (Array.isArray(data.players) && data.players.length > 0) {
+          setPlayers(data.players);
+        }
         if (data.version) viewVersionRef.current = data.version;
         if (!data.unchanged && data.view) {
           setView(data.view);
@@ -244,9 +248,18 @@ export default function StudentWorld({ session, onExit }) {
           }
         }
       } catch {
-        errorBackoff = Math.min(5, errorBackoff + 1);
+        errorBackoff = Math.min(4, errorBackoff + 1);
       } finally {
         scheduleNextHeartbeat();
+      }
+    };
+
+    const sendLeaveBeacon = () => {
+      try {
+        const blob = new Blob([JSON.stringify({ studentNumber })], { type: 'application/json' });
+        navigator.sendBeacon?.(apiUrl(`/api/student/${code}/leave`), blob);
+      } catch {
+        // ignore
       }
     };
 
@@ -256,12 +269,15 @@ export default function StudentWorld({ session, onExit }) {
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', sendLeaveBeacon);
     scheduleNextHeartbeat(true);
 
     return () => {
       cancelled = true;
       if (pollTimer) clearTimeout(pollTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', sendLeaveBeacon);
+      sendLeaveBeacon();
       socket.disconnect();
     };
   }, [code, studentNumber]);

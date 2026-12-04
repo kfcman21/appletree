@@ -371,14 +371,13 @@ class ShardedStore {
     }
   }
 
-  // Upstash Redis 기반 분산 프레즌스 (선택적 - 여러 서버리스 인스턴스 간 2000명 위치 공유!)
+  // Upstash Redis 기반 분산 프레즌스 (TTL 45초 유지로 깜빡임/로그아웃 현상 완벽 제거!)
   async syncDistributedPresence(rawCode, playerObj) {
     if (!this.hasRemoteKV()) return null;
     const code = safeCode(rawCode);
     const key = `appletree:presence:${code}`;
     try {
       const payload = JSON.stringify({ ...playerObj, ts: Date.now() });
-      // HSET + EXPIRE + HGETALL 파이프라인 1회 왕복!
       const res = await fetch(`${KV_URL}/pipeline`, {
         method: 'POST',
         headers: {
@@ -387,31 +386,67 @@ class ShardedStore {
         },
         body: JSON.stringify([
           ['HSET', key, String(playerObj.studentNumber), payload],
-          ['EXPIRE', key, 60],
+          ['EXPIRE', key, 120],
           ['HGETALL', key]
         ])
       });
       if (!res.ok) return null;
       const pipe = await res.json();
       const rawHash = pipe?.[2]?.result;
-      if (!Array.isArray(rawHash)) return null;
-
-      const now = Date.now();
-      const players = [];
-      for (let i = 0; i < rawHash.length; i += 2) {
-        try {
-          const item = JSON.parse(rawHash[i + 1]);
-          if (item && now - (item.ts || 0) < 18_000) {
-            players.push(item);
-          }
-        } catch {
-          // ignore
-        }
-      }
-      return players;
+      return this.parsePresenceHash(rawHash);
     } catch {
       return null;
     }
+  }
+
+  // 교사 대시보드·마이페이지용 읽기 전용 분산 프레즌스 조회 (인스턴스 간 오프라인 깜빡임 제거!)
+  async getDistributedPresence(rawCode) {
+    if (!this.hasRemoteKV()) return null;
+    const code = safeCode(rawCode);
+    const key = `appletree:presence:${code}`;
+    try {
+      const res = await fetch(`${KV_URL}/hgetall/${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${KV_TOKEN}` }
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return this.parsePresenceHash(json?.result);
+    } catch {
+      return null;
+    }
+  }
+
+  // 학생 명시적 퇴장 시 Redis 프레즌스에서 즉시 제거
+  async removeDistributedPresence(rawCode, studentNumber) {
+    if (!this.hasRemoteKV()) return;
+    const code = safeCode(rawCode);
+    const key = `appletree:presence:${code}`;
+    try {
+      await fetch(`${KV_URL}/hdel/${encodeURIComponent(key)}/${encodeURIComponent(String(studentNumber))}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${KV_TOKEN}` }
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  parsePresenceHash(rawHash) {
+    if (!Array.isArray(rawHash)) return null;
+    const now = Date.now();
+    const players = [];
+    for (let i = 0; i < rawHash.length; i += 2) {
+      try {
+        const item = JSON.parse(rawHash[i + 1]);
+        // 45초 이내 활동이 있으면 안정적으로 온라인 유지 (깜빡임 방지)
+        if (item && now - (item.ts || 0) < 45_000) {
+          players.push(item);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return players;
   }
 
   getClassroom(code) {
@@ -578,6 +613,7 @@ class ShardedStore {
       const cls = await this.ensureClassLoaded(code);
       if (!cls) continue;
       const totalPts = (cls.classPoints?.applePoints || 0) + (cls.classPoints?.happinessPoints || 0);
+      const onlineCount = await Promise.resolve(getOnlineCountFn(cls.code));
       results.push({
         code: cls.code,
         name: cls.name,
@@ -585,7 +621,7 @@ class ShardedStore {
         teacherPin: cls.teacherPin,
         theme: cls.theme || 'spring',
         frozen: Boolean(cls.frozen),
-        onlineCount: getOnlineCountFn(cls.code),
+        onlineCount,
         messageCount: (cls.messages || []).length,
         warningCount: (cls.warnings || []).length,
         classPoints: cls.classPoints || { applePoints: 0, happinessPoints: 0 },
