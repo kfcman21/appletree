@@ -2807,6 +2807,10 @@ button {
   border-bottom: 1px solid #e9ecef;
 }
 
+.side-kpi-tabs.two-cols {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .side-kpi-btn {
   border: 1.5px solid #e2e8f0;
   background: #ffffff;

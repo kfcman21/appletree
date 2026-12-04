@@ -51,10 +51,10 @@ export default function StudentWorld({ session, onExit }) {
   const [composePublic, setComposePublic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  // 편지함 탭 & 답장 & 우측 실시간 대시보드 탭
+  // 편지함 탭 & 답장 & 우측 내 활동 대시보드 탭
   const [mailTab, setMailTab] = useState('inbox');
   const [replyDrafts, setReplyDrafts] = useState({});
-  const [sidebarTab, setSidebarTab] = useState('sent'); // 'sent' | 'unsent' | 'replies'
+  const [sidebarTab, setSidebarTab] = useState('replies'); // 'replies' | 'unsent'
 
   // 비속어 경고 팝업 & 선생님 선물 팝업 & 3D 뷰 / Tripo3D GLB 커스텀 모델
   const [warningPopup, setWarningPopup] = useState(null);
@@ -477,23 +477,20 @@ export default function StudentWorld({ session, onExit }) {
 
   const onlineSet = useMemo(() => new Set(players.map((p) => Number(p.studentNumber))), [players]);
 
-  const sentActivities = useMemo(
-    () => (view?.sentActivities || []).filter((a) => Number(a.fromNumber) === Number(studentNumber)),
-    [view?.sentActivities, studentNumber]
-  );
-  const unsentNumbers = useMemo(() => {
-    const raw = Array.isArray(view?.unsentNumbers) ? view.unsentNumbers : [];
-    // 현재 접속 중인데 아직 안 보낸 학생을 위쪽으로 정렬
+  const myOutbox = view?.outbox || [];
+  // 내가 아직 마음을 보내지 않은 친구 번호 리스트 (접속 중인 친구 우선 정렬)
+  const myUnsentTargets = useMemo(() => {
+    const raw = Array.isArray(view?.myUnsentTargets) ? view.myUnsentTargets : [];
     return [...raw].sort((a, b) => {
       const aOn = onlineSet.has(a) ? 0 : 1;
       const bOn = onlineSet.has(b) ? 0 : 1;
       return aOn !== bOn ? aOn - bOn : a - b;
     });
-  }, [view?.unsentNumbers, onlineSet]);
+  }, [view?.myUnsentTargets, onlineSet]);
 
   const myRepliedOutbox = useMemo(
-    () => (view?.outbox || []).filter((m) => m.status === 'reconciled'),
-    [view?.outbox]
+    () => myOutbox.filter((m) => m.status === 'reconciled'),
+    [myOutbox]
   );
   const myPendingInbox = useMemo(
     () => (view?.inbox || []).filter((m) => m.status !== 'reconciled'),
@@ -675,39 +672,31 @@ export default function StudentWorld({ session, onExit }) {
           </div>
         </div>
 
-        {/* 우측: 실시간 보낸 내용 · 안 보낸 사람 리스트 · 답장 온 현황 대시보드 */}
+        {/* 우측: 나만의 실시간 활동 대시보드 (학생 자신과 관련된 정보만 표시, 실시간 보낸 내용 삭제) */}
         <aside className="plaza-sidebar dashboard-sidebar">
           <div className="sidebar-header">
             <Users size={17} />
-            <strong>실시간 활동 대시보드</strong>
+            <strong>{studentNumber}번 내 활동 현황</strong>
             <span className="online-pill">🟢 접속 {players.length}명</span>
           </div>
 
-          {/* 3칸 미니 KPI + 탭 전환 */}
-          <div className="side-kpi-tabs">
+          {/* 2칸 개인 현황 탭 (내 답장 현황 / 내가 아직 안 보낸 친구) */}
+          <div className="side-kpi-tabs two-cols">
             <button
               type="button"
-              className={`side-kpi-btn ${sidebarTab === 'sent' ? 'active' : ''}`}
-              onClick={() => setSidebarTab('sent')}
+              className={`side-kpi-btn ${sidebarTab === 'replies' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('replies')}
             >
-              <span>💌 내 보낸 내용</span>
-              <strong>{sentActivities.length}건</strong>
+              <span>💬 내 답장 현황</span>
+              <strong>{myRepliedOutbox.length}건</strong>
             </button>
             <button
               type="button"
               className={`side-kpi-btn ${sidebarTab === 'unsent' ? 'active' : ''}`}
               onClick={() => setSidebarTab('unsent')}
             >
-              <span>⏳ 안 보낸 사람</span>
-              <strong>{unsentNumbers.length}명</strong>
-            </button>
-            <button
-              type="button"
-              className={`side-kpi-btn ${sidebarTab === 'replies' ? 'active' : ''}`}
-              onClick={() => setSidebarTab('replies')}
-            >
-              <span>💬 답장 현황</span>
-              <strong>{myRepliedOutbox.length}건</strong>
+              <span>⏳ 아직 안 보낸 친구</span>
+              <strong>{myUnsentTargets.length}명</strong>
             </button>
           </div>
 
@@ -729,7 +718,7 @@ export default function StudentWorld({ session, onExit }) {
           <div className="sidebar-section compact-online">
             <div className="sidebar-subhead">
               <span>🟢 들어온 학생 번호 ({players.length}명)</span>
-              <small>클릭해 보내기</small>
+              <small>클릭해 마음 전하기</small>
             </div>
             <div className="online-roster-chips compact">
               {[...players]
@@ -738,7 +727,6 @@ export default function StudentWorld({ session, onExit }) {
                   const num = Number(p.studentNumber);
                   const isMe = num === Number(studentNumber);
                   const av = CHARACTER_AVATARS.find((a) => a.id === p.avatar) || CHARACTER_AVATARS[0];
-                  const sent = isMe ? Math.max(me.sentCount || 0, p.sentCount || 0) : (p.sentCount || 0);
                   return (
                     <button
                       key={num}
@@ -750,104 +738,19 @@ export default function StudentWorld({ session, onExit }) {
                     >
                       <span>{av.emoji}</span>
                       <strong>{num}번{isMe ? '(나)' : ''}</strong>
-                      <em className="chip-sent">💌{sent}</em>
+                      {isMe && <em className="chip-sent">💌{me.sentCount || 0}</em>}
                     </button>
                   );
                 })}
             </div>
           </div>
 
-          {/* 탭 1: 내가 실시간 보낸 내용 (다른 사람 내용은 비공개!) */}
-          {sidebarTab === 'sent' && (
-            <div className="sidebar-section feed-grow">
-              <div className="sidebar-subhead">
-                <span>💌 내가 보낸 내용 (나만 보기)</span>
-                <small>{sentActivities.length}건</small>
-              </div>
-              <div className="activity-feed">
-                {sentActivities.length === 0 ? (
-                  <div className="empty-chat">
-                    아직 내가 보낸 마음이 없어요.<br />친구에게 첫 마음을 전해 보아요 🌱
-                  </div>
-                ) : (
-                  sentActivities.map((act) => {
-                    const typeCfg = EMOTION_TEMPLATES[act.type];
-                    return (
-                      <div key={act.id} className={`activity-row type-${act.type} mine`}>
-                        <div className="activity-row-top">
-                          <span className="chat-num">{act.toNumber}번 친구에게</span>
-                          <span className={`activity-type-badge type-${act.type}`}>
-                            {typeCfg?.label || act.type}
-                          </span>
-                          {act.status === 'reconciled' && (
-                            <span className="activity-reconciled" title="답장/화해 완료">🤝</span>
-                          )}
-                        </div>
-                        {act.tag && <div className="activity-item-tag">#{act.tag}</div>}
-                        <p className="activity-body-text">{act.content}</p>
-                        {act.replyText && (
-                          <div className="activity-inline-reply">💬 답장: {act.replyText}</div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* 탭 2: 안 보낸 사람 리스트 */}
-          {sidebarTab === 'unsent' && (
-            <div className="sidebar-section feed-grow">
-              <div className="sidebar-subhead">
-                <span>⏳ 아직 안 보낸 사람 ({unsentNumbers.length}명)</span>
-                <small>참여 {Math.max(0, (view?.studentCount || 0) - unsentNumbers.length)}/{view?.studentCount || 0}명</small>
-              </div>
-
-              {unsentNumbers.includes(Number(studentNumber)) && (
-                <button
-                  type="button"
-                  className="unsent-self-cta"
-                  onClick={() => openComposeFor(null, 'thanks')}
-                >
-                  🌱 나도 아직 안 보냈어요! 첫 마음 보내기
-                </button>
-              )}
-
-              <div className="unsent-grid">
-                {unsentNumbers.length === 0 ? (
-                  <div className="empty-chat" style={{ gridColumn: '1 / -1' }}>
-                    🎉 우리 반 모두가 마음을 보냈어요! 최고예요!
-                  </div>
-                ) : (
-                  unsentNumbers.map((num) => {
-                    const isOnline = onlineSet.has(num);
-                    const isMe = num === Number(studentNumber);
-                    return (
-                      <button
-                        key={num}
-                        type="button"
-                        className={`unsent-num-card ${isOnline ? 'online' : ''} ${isMe ? 'mine' : ''}`}
-                        onClick={() => (isMe ? openComposeFor(null, 'thanks') : openComposeFor(num, 'thanks'))}
-                        title={isMe ? '친구에게 첫 마음 보내기' : `${num}번 친구에게 마음 보내 응원하기`}
-                      >
-                        <span className="unsent-status-dot" />
-                        <strong>{num}번{isMe ? '(나)' : ''}</strong>
-                        <small>{isOnline ? '접속 중' : '미전송'}</small>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* 탭 3: 내 답장 온 현황 대시보드 (나와 관련된 답장만 표시!) */}
+          {/* 탭 1: 내 답장 온 현황 대시보드 */}
           {sidebarTab === 'replies' && (
             <div className="sidebar-section feed-grow">
               <div className="reply-dash-summary">
                 <div className="rds-card good">
-                  <span>내 편지 답장 옴</span>
+                  <span>답장 옴</span>
                   <strong>{myRepliedOutbox.length}건</strong>
                 </div>
                 <div className="rds-card wait">
@@ -856,14 +759,14 @@ export default function StudentWorld({ session, onExit }) {
                 </div>
                 <div className="rds-card total">
                   <span>답장 대기 중</span>
-                  <strong>{Math.max(0, sentActivities.length - myRepliedOutbox.length)}건</strong>
+                  <strong>{Math.max(0, myOutbox.length - myRepliedOutbox.length)}건</strong>
                 </div>
               </div>
 
               <div className="activity-feed">
                 {myPendingInbox.length > 0 && (
                   <div className="reply-pending-banner">
-                    <span>💌 아직 답장하지 않은 받은 편지가 {myPendingInbox.length}건 있어요!</span>
+                    <span>💌 내가 답장할 받은 편지가 {myPendingInbox.length}건 있어요!</span>
                     <button
                       type="button"
                       className="mini-pill-btn"
@@ -882,7 +785,7 @@ export default function StudentWorld({ session, onExit }) {
                 </div>
                 {myRepliedOutbox.length === 0 ? (
                   <div className="reply-empty-mini">
-                    아직 내가 보낸 편지에 도착한 답장이 없어요.
+                    아직 내가 보낸 편지에 도착한 답장이 없어요.<br />친구의 따뜻한 답장을 기다려 보아요 🌱
                   </div>
                 ) : (
                   myRepliedOutbox.map((m) => (
@@ -895,6 +798,41 @@ export default function StudentWorld({ session, onExit }) {
                       <div className="activity-inline-reply">💬 “{m.replyText}”</div>
                     </div>
                   ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 탭 2: 내가 아직 안 보낸 친구 리스트 */}
+          {sidebarTab === 'unsent' && (
+            <div className="sidebar-section feed-grow">
+              <div className="sidebar-subhead">
+                <span>⏳ 내가 아직 안 보낸 친구 ({myUnsentTargets.length}명)</span>
+                <small>클릭해 바로 보내기</small>
+              </div>
+
+              <div className="unsent-grid">
+                {myUnsentTargets.length === 0 ? (
+                  <div className="empty-chat" style={{ gridColumn: '1 / -1' }}>
+                    🎉 모든 친구에게 마음을 전했어요! 정말 멋져요!
+                  </div>
+                ) : (
+                  myUnsentTargets.map((num) => {
+                    const isOnline = onlineSet.has(num);
+                    return (
+                      <button
+                        key={num}
+                        type="button"
+                        className={`unsent-num-card ${isOnline ? 'online' : ''}`}
+                        onClick={() => openComposeFor(num, 'thanks')}
+                        title={`${num}번 친구에게 마음 보내기`}
+                      >
+                        <span className="unsent-status-dot" />
+                        <strong>{num}번</strong>
+                        <small>{isOnline ? '접속 중' : '보내기'}</small>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -1208,10 +1146,10 @@ export default function StudentWorld({ session, onExit }) {
               })}
             </div>
 
-            <h4 className="section-mini-title">✨ 사과나무에 열린 따뜻한 열매들 ({view?.publicFruits?.length || 0})</h4>
+            <h4 className="section-mini-title">✨ 나와 관련된 사과나무 열매 ({view?.publicFruits?.length || 0})</h4>
             <div className="fruit-grid">
               {(view?.publicFruits || []).length === 0 ? (
-                <div className="empty-state">아직 열린 열매가 없어요. 첫 번째 고마움 열매를 달아 보세요!</div>
+                <div className="empty-state">아직 나와 관련된 열매가 없어요. 친구에게 따뜻한 마음을 전해 보세요!</div>
               ) : (
                 view.publicFruits.map((f) => (
                   <div key={f.id} className={`fruit-card ${f.isReconciledFruit ? 'reconciled' : 'thanks'}`}>

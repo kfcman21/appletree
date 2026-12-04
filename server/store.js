@@ -916,22 +916,7 @@ class ShardedStore {
     const num = Number(studentNumber);
     const me = ensureStudentRecord(classroom, num);
 
-    const publicFruits = classroom.messages
-      .filter((m) => !m.hiddenByTeacher && (m.isPublic || m.status === 'reconciled'))
-      .slice(0, 80)
-      .map((m) => ({
-        id: m.id,
-        fromNumber: m.isPublic ? m.fromNumber : null,
-        toNumber: m.isPublic ? m.toNumber : null,
-        type: m.type,
-        tag: m.tag,
-        content: m.isPublic
-          ? m.content
-          : '우리 반 친구들이 진심으로 마음을 나누고 화해의 사과를 피웠어요 🍎',
-        isReconciledFruit: !m.isPublic && m.status === 'reconciled',
-        createdAt: m.reconciledAt || m.createdAt
-      }));
-
+    // 학생 자신과 관련된 편지만 노출 (다른 학생들끼리의 편지·내용·항목은 완전 비노출!)
     const inbox = classroom.messages
       .filter((m) => !m.hiddenByTeacher && Number(m.toNumber) === num)
       .slice(0, 80);
@@ -942,10 +927,15 @@ class ShardedStore {
       .filter((g) => g.targetNumber === 'all' || Number(g.targetNumber) === num)
       .slice(0, 40);
 
-    // 우측 실시간 현황용: 오직 '내가 보낸 내용'만 반환 (다른 사람의 보낸 내용·항목 완전 비노출!)
-    const sentActivities = classroom.messages
-      .filter((m) => !m.hiddenByTeacher && Number(m.fromNumber) === num)
-      .slice(0, 60)
+    // 사과나무 열매 보기에도 나와 관련된 열매만 표시 (타인끼리의 편지는 비공개!)
+    const publicFruits = classroom.messages
+      .filter(
+        (m) =>
+          !m.hiddenByTeacher &&
+          (Number(m.fromNumber) === num || Number(m.toNumber) === num) &&
+          (m.isPublic || m.status === 'reconciled')
+      )
+      .slice(0, 80)
       .map((m) => ({
         id: m.id,
         fromNumber: m.fromNumber,
@@ -953,26 +943,23 @@ class ShardedStore {
         type: m.type,
         tag: m.tag,
         content: m.content,
-        replyText: m.replyText || '',
-        isPublic: Boolean(m.isPublic),
-        isMine: true,
-        isToMe: false,
-        status: m.status,
-        createdAt: m.createdAt,
-        reconciledAt: m.reconciledAt || null
+        isReconciledFruit: !m.isPublic && m.status === 'reconciled',
+        createdAt: m.reconciledAt || m.createdAt
       }));
 
-    // 아직 한 번도 마음을 보내지 않은 학생 번호 리스트 (1~studentCount)
-    const unsentNumbers = [];
+    // 나무 위 3D/2D 시각적 열매 개수(내용 없는 숫자만)
+    const classFruitCount = classroom.messages.filter(
+      (m) => !m.hiddenByTeacher && (m.isPublic || m.status === 'reconciled')
+    ).length;
+
+    // 내가 아직 마음을 보내지 않은 친구 번호 리스트 (1~studentCount 중 나 자신과 이미 보낸 친구 제외)
+    const sentToSet = new Set(outbox.map((m) => Number(m.toNumber)));
+    const myUnsentTargets = [];
     for (let n = 1; n <= classroom.studentCount; n++) {
-      const rec = classroom.students[String(n)];
-      if (!rec || (rec.sentCount || 0) === 0) {
-        unsentNumbers.push(n);
+      if (n !== num && !sentToSet.has(n)) {
+        myUnsentTargets.push(n);
       }
     }
-
-    // 내가 보낸 편지 중 답장/화해가 온 건수
-    const repliedTotalCount = sentActivities.filter((m) => m.status === 'reconciled').length;
 
     return {
       code: classroom.code,
@@ -986,13 +973,11 @@ class ShardedStore {
       classPoints: classroom.classPoints,
       me,
       publicFruits,
+      classFruitCount,
       inbox,
       outbox,
       teacherGifts: myTeacherGifts,
-      sentActivities,
-      unsentNumbers,
-      repliedTotalCount,
-      recentChats: classroom.chatLogs.slice(0, 30).reverse()
+      myUnsentTargets
     };
   }
 
