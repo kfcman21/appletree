@@ -2269,6 +2269,176 @@ button {
   background: #fff3bf;
 }
 
+/* ================= 3D DIORAMA & TRIPO3D CONTROLS ================= */
+.map-3d-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.map-3d-viewport {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.map-3d-viewport:active {
+  cursor: grabbing;
+}
+
+.labels-3d-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.label-3d-anchor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin-left: -90px;
+  width: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transform-origin: center bottom;
+  will-change: transform;
+}
+
+.label-3d-badge {
+  background: rgba(255, 255, 255, 0.94);
+  color: #2b2d42;
+  border: 1.5px solid #868e96;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 2px 10px;
+  border-radius: 999px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.14);
+  white-space: nowrap;
+}
+
+.label-3d-badge.me {
+  background: #ff595e;
+  border-color: #c92a2a;
+  color: #ffffff;
+}
+
+.label-3d-chat {
+  background: rgba(255, 255, 255, 0.96);
+  border: 2px solid #ff8787;
+  color: #2b2d42;
+  padding: 5px 10px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  max-width: 180px;
+  text-align: center;
+  word-break: break-word;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14);
+}
+
+.label-3d-emote {
+  background: rgba(255, 255, 255, 0.96);
+  border: 2px solid #ffd43b;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
+}
+
+.cam-controls-3d {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  display: flex;
+  gap: 6px;
+  z-index: 6;
+}
+
+.cam-controls-3d button {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(0, 0, 0, 0.1);
+  background: rgba(255, 255, 255, 0.92);
+  font-size: 15px;
+  font-weight: 800;
+  color: #2b2d42;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08);
+}
+
+.cam-controls-3d button:hover {
+  background: #ffffff;
+  border-color: var(--leaf-green);
+}
+
+.hud-icon-btn.mode-3d-btn.is-3d {
+  background: #edf2ff;
+  border-color: #748ffc;
+  color: #364fc7;
+}
+
+.tripo-box {
+  background: linear-gradient(135deg, #f3f0ff 0%, #edf2ff 100%);
+  border: 1.5px solid #d0bfff;
+  border-radius: 16px;
+  padding: 14px;
+}
+
+.tripo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tripo-head h4 {
+  margin: 0;
+}
+
+.tripo-link {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #5f3dc4;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-upload-btn {
+  cursor: pointer;
+}
+
+.tripo-prompt-tips {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #4c1d95;
+  font-weight: 700;
+}
+
+.tripo-prompt-tips code {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #d0bfff;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-weight: 500;
+  color: #343a40;
+  user-select: all;
+}
+
 /* ================= RESPONSIVE ================= */
 @media (max-width: 980px) {
   .landing-grid {

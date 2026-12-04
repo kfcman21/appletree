@@ -6,3 +6,5 @@ vite_cache/
 .env.local
 server/data/store.json
 *.log
+.vercel
+.env*

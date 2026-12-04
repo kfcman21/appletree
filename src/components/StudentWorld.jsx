@@ -16,9 +16,13 @@ import {
   Lock,
   Download,
   Printer,
-  Gift
+  Gift,
+  Box,
+  Upload,
+  ExternalLink
 } from 'lucide-react';
 import AppleTreeMap from './AppleTreeMap.jsx';
+import AppleTreeMap3D from './AppleTreeMap3D.jsx';
 import {
   CHARACTER_AVATARS,
   EMOTION_TEMPLATES,
@@ -53,9 +57,12 @@ export default function StudentWorld({ session, onExit }) {
   const [mailTab, setMailTab] = useState('inbox');
   const [replyDrafts, setReplyDrafts] = useState({});
 
-  // 비속어 경고 팝업 & 선생님 선물 팝업
+  // 비속어 경고 팝업 & 선생님 선물 팝업 & 3D 뷰 / Tripo3D GLB 커스텀 모델
   const [warningPopup, setWarningPopup] = useState(null);
   const [giftPopup, setGiftPopup] = useState(null);
+  const [viewMode, setViewMode] = useState('3d'); // '3d' | '2d'
+  const [customCharGlbUrl, setCustomCharGlbUrl] = useState(null);
+  const [customTreeGlbUrl, setCustomTreeGlbUrl] = useState(null);
 
   const socketRef = useRef(null);
   const socketConnectedRef = useRef(false);
@@ -531,8 +538,16 @@ export default function StudentWorld({ session, onExit }) {
           </div>
         </button>
 
-        {/* 우측: 내 포인트 & 나가기 */}
+        {/* 우측: 내 포인트 & 3D/2D 전환 & 나가기 */}
         <div className="hud-right">
+          <button
+            className={`hud-icon-btn mode-3d-btn ${viewMode === '3d' ? 'is-3d' : ''}`}
+            onClick={() => setViewMode((m) => (m === '3d' ? '2d' : '3d'))}
+            title="3D 입체 뷰 / 2D 클래식 뷰 전환"
+          >
+            <Box size={16} />
+            <span>{viewMode === '3d' ? '3D 입체' : '2D 뷰'}</span>
+          </button>
           <div className="point-chip apple" title="내 사과 포인트">
             🍎 <strong>{me.applePoints}</strong>
           </div>
@@ -571,19 +586,37 @@ export default function StudentWorld({ session, onExit }) {
       {/* 메인 맵 + 우측 소통 패널 */}
       <div className="world-body">
         <div className="map-stage">
-          <AppleTreeMap
-            myNumber={studentNumber}
-            myAvatar={avatar}
-            themeId={view?.theme || 'spring'}
-            players={players}
-            classPoints={classPoints}
-            publicFruits={view?.publicFruits || []}
-            effects={effects}
-            onMove={handleMove}
-            onSelectStudent={(targetNum) => openComposeFor(targetNum, 'thanks')}
-            onOpenTree={() => setActiveModal('tree')}
-            onOpenMailbox={() => setActiveModal('inbox')}
-          />
+          {viewMode === '3d' ? (
+            <AppleTreeMap3D
+              myNumber={studentNumber}
+              myAvatar={avatar}
+              themeId={view?.theme || 'spring'}
+              players={players}
+              classPoints={classPoints}
+              publicFruits={view?.publicFruits || []}
+              effects={effects}
+              customCharGlbUrl={customCharGlbUrl}
+              customTreeGlbUrl={customTreeGlbUrl}
+              onMove={handleMove}
+              onSelectStudent={(targetNum) => openComposeFor(targetNum, 'thanks')}
+              onOpenTree={() => setActiveModal('tree')}
+              onOpenMailbox={() => setActiveModal('inbox')}
+            />
+          ) : (
+            <AppleTreeMap
+              myNumber={studentNumber}
+              myAvatar={avatar}
+              themeId={view?.theme || 'spring'}
+              players={players}
+              classPoints={classPoints}
+              publicFruits={view?.publicFruits || []}
+              effects={effects}
+              onMove={handleMove}
+              onSelectStudent={(targetNum) => openComposeFor(targetNum, 'thanks')}
+              onOpenTree={() => setActiveModal('tree')}
+              onOpenMailbox={() => setActiveModal('inbox')}
+            />
+          )}
 
           {/* 하단 빠른 액션 플로팅 바 */}
           <div className="floating-action-dock">
@@ -1025,18 +1058,88 @@ export default function StudentWorld({ session, onExit }) {
             </div>
 
             <div className="badge-section">
-              <h4>캐릭터 바꾸기</h4>
+              <h4>캐릭터 바꾸기 (Tripo3D 입체 피규어 스타일)</h4>
               <div className="avatar-picker-grid">
                 {CHARACTER_AVATARS.map((c) => (
                   <button
                     key={c.id}
-                    className={`avatar-option ${avatar === c.id ? 'selected' : ''}`}
-                    onClick={() => handleAvatarChange(c.id)}
+                    className={`avatar-option ${avatar === c.id && !customCharGlbUrl ? 'selected' : ''}`}
+                    onClick={() => {
+                      setCustomCharGlbUrl(null);
+                      handleAvatarChange(c.id);
+                    }}
                   >
                     <span className="avatar-emoji">{c.emoji}</span>
                     <span className="avatar-name">{c.name}</span>
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="badge-section tripo-box">
+              <div className="tripo-head">
+                <h4>🧊 Tripo 3D Studio (.glb) 내 모델 직접 불러오기</h4>
+                <a
+                  href="https://studio.tripo3d.ai/ko"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="tripo-link"
+                >
+                  Tripo Studio 열기 <ExternalLink size={13} />
+                </a>
+              </div>
+              <p className="muted-text" style={{ marginBottom: 8 }}>
+                <strong>Tripo Studio</strong>에서 만든 <code>.glb</code> 3D 모델 파일을 올리면 3D 광장의 내 캐릭터나 중앙 사과나무에 바로 입체 적용할 수 있어요!
+              </p>
+              <div className="tripo-prompt-tips">
+                <span>💡 추천 프롬프트:</span>
+                <code>귀여운 클레이 스타일 빨간 사과 요정 캐릭터, 둥글고 따뜻한 동화풍, 3D 피규어</code>
+                <code>황금 사과와 빨간 사과가 주렁주렁 열린 둥근 동화풍 마법 사과나무, 3D 클레이 디오라마</code>
+              </div>
+              <div className="export-btn-row">
+                <label className="secondary-btn small file-upload-btn">
+                  <Upload size={14} /> 캐릭터 .glb 적용
+                  <input
+                    type="file"
+                    accept=".glb,.gltf"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      setCustomCharGlbUrl(URL.createObjectURL(f));
+                      setViewMode('3d');
+                      showToast('🧊 Tripo 3D 커스텀 캐릭터가 3D 광장에 적용되었어요!');
+                    }}
+                  />
+                </label>
+                <label className="secondary-btn small file-upload-btn">
+                  <Upload size={14} /> 사과나무 .glb 적용
+                  <input
+                    type="file"
+                    accept=".glb,.gltf"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      setCustomTreeGlbUrl(URL.createObjectURL(f));
+                      setViewMode('3d');
+                      showToast('🌳 Tripo 3D 커스텀 사과나무가 중앙 광장에 적용되었어요!');
+                    }}
+                  />
+                </label>
+                {(customCharGlbUrl || customTreeGlbUrl) && (
+                  <button
+                    type="button"
+                    className="ghost-small-btn"
+                    onClick={() => {
+                      setCustomCharGlbUrl(null);
+                      setCustomTreeGlbUrl(null);
+                      showToast('기본 3D 모델로 되돌렸어요!');
+                    }}
+                  >
+                    기본값 복원
+                  </button>
+                )}
               </div>
             </div>
           </div>
