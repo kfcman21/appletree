@@ -52,10 +52,11 @@ export default function StudentWorld({ session, onExit }) {
   const [composePublic, setComposePublic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  // 편지함 탭 & 답장 & 우측 내 활동 대시보드 탭
+  // 편지함 탭 & 답장 & 우측 내 활동 대시보드 탭 & 모바일 드로어
   const [mailTab, setMailTab] = useState('inbox');
   const [replyDrafts, setReplyDrafts] = useState({});
   const [sidebarTab, setSidebarTab] = useState('replies'); // 'replies' | 'unsent'
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   // 비속어 경고 팝업 & 선생님 선물 팝업 & 3D 뷰 / Tripo3D GLB 커스텀 모델
   const [warningPopup, setWarningPopup] = useState(null);
@@ -601,6 +602,17 @@ export default function StudentWorld({ session, onExit }) {
         </div>
       </header>
 
+      {/* 모바일 전용 슬림 사과나무 성장 바 */}
+      <button className="mobile-tree-strip" onClick={() => setActiveModal('tree')}>
+        <span className="mts-title">
+          {treeStage.current.badge} Lv.{treeStage.current.level}/{MAX_TREE_LEVEL} {treeStage.current.name}
+        </span>
+        <div className="mts-track">
+          <div className="tree-bar-fill" style={{ width: `${treeStage.progress}%` }} />
+        </div>
+        <span className="mts-pts">🍎{classPoints.applePoints} 💛{classPoints.happinessPoints}</span>
+      </button>
+
       {/* 상태 알림 바 (교사 동결 / 경고 뮤트) */}
       {view?.frozen && (
         <div className="status-banner frozen">
@@ -656,30 +668,54 @@ export default function StudentWorld({ session, onExit }) {
           {/* 하단 빠른 액션 플로팅 바 */}
           <div className="floating-action-dock">
             <button className="dock-btn happy" onClick={() => openComposeFor(null, 'thanks')}>
-              💛 고마움 전하기
+              💛 <span className="dock-label">고마움</span>
             </button>
             <button className="dock-btn apple" onClick={() => openComposeFor(null, 'apology')}>
-              🍎 사과 · 서운함 전하기
+              🍎 <span className="dock-label">사과·서운함</span>
             </button>
             <button className="dock-btn mail" onClick={() => setActiveModal('inbox')}>
-              💌 내 편지함
+              💌 <span className="dock-label">편지함</span>
               {pendingInboxCount > 0 && <span className="dock-badge">{pendingInboxCount}</span>}
             </button>
             <button className="dock-btn tree" onClick={() => setActiveModal('tree')}>
-              🌳 사과나무 열매 ({view?.publicFruits?.length || 0})
+              🌳 <span className="dock-label">사과나무</span>
             </button>
             <button className="dock-btn badge-btn" onClick={() => setActiveModal('badges')}>
-              <Award size={16} /> 배지·카드 ({badges.length})
+              <Award size={15} /> <span className="dock-label">배지·카드</span>
+            </button>
+            <button
+              className="dock-btn mobile-dash-btn"
+              onClick={() => setMobileDrawerOpen(true)}
+            >
+              📊 <span className="dock-label">내 현황</span>
+              {myPendingInbox.length > 0 && <span className="dock-badge">{myPendingInbox.length}</span>}
             </button>
           </div>
         </div>
 
-        {/* 우측: 나만의 실시간 활동 대시보드 (학생 자신과 관련된 정보만 표시, 실시간 보낸 내용 삭제) */}
-        <aside className="plaza-sidebar dashboard-sidebar">
+        {/* 모바일 바텀시트 배경 백드롭 */}
+        {mobileDrawerOpen && (
+          <div
+            className="mobile-drawer-backdrop"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+        )}
+
+        {/* 우측: 나만의 실시간 활동 대시보드 (모바일에서는 바텀시트로 슬라이드 오픈!) */}
+        <aside className={`plaza-sidebar dashboard-sidebar ${mobileDrawerOpen ? 'mobile-open' : ''}`}>
+          <div className="mobile-sheet-handle" onClick={() => setMobileDrawerOpen(false)} />
           <div className="sidebar-header">
             <Users size={17} />
             <strong>{studentNumber}번 내 활동 현황</strong>
             <span className="online-pill">🟢 접속 {players.length}명</span>
+            <button
+              type="button"
+              className="mobile-drawer-close"
+              onClick={() => setMobileDrawerOpen(false)}
+              aria-label="닫기"
+            >
+              <X size={18} />
+            </button>
           </div>
 
           {/* 2칸 개인 현황 탭 (내 답장 현황 / 내가 아직 안 보낸 친구) */}

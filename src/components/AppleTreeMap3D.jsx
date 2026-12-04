@@ -674,16 +674,23 @@ export default function AppleTreeMap3D({
     const container = containerRef.current;
     if (!container) return;
 
+    const isMobile = window.innerWidth <= 900 || 'ontouchstart' in window;
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(44, container.clientWidth / Math.max(1, container.clientHeight), 0.5, 160);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const camera = new THREE.PerspectiveCamera(
+      isMobile ? 48 : 44,
+      container.clientWidth / Math.max(1, container.clientHeight),
+      0.5,
+      160
+    );
+    const renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.domElement.style.touchAction = 'none';
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -694,7 +701,8 @@ export default function AppleTreeMap3D({
     const sunLight = new THREE.DirectionalLight('#fff9e6', 1.55);
     sunLight.position.set(18, 28, 16);
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = isMobile ? 1024 : 2048;
+    sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     sunLight.shadow.camera.near = 2;
     sunLight.shadow.camera.far = 90;
     const d = 28;
@@ -752,18 +760,18 @@ export default function AppleTreeMap3D({
       landmarks: null
     };
 
-    // 마우스 이벤트 (좌클릭 이동/상호작용, 우클릭 드래그 회전, 휠 줌)
+    // 마우스 + 모바일 터치 제스처 (1손가락 탭 이동/상호작용, 드래그 회전, 2손가락 핀치 줌)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    const activePointers = new Map();
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    let downInfo = null;
 
-    const onPointerDown = (e) => {
-      if (e.button === 2 || e.shiftKey) {
-        dragRef.current = { dragging: true, lastX: e.clientX };
-        return;
-      }
+    const performTapRaycast = (clientX, clientY) => {
       const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
       // 1) 다른 3D 캐릭터 클릭 확인
@@ -805,24 +813,92 @@ export default function AppleTreeMap3D({
       }
     };
 
+    const onPointerDown = (e) => {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      // 2손가락 핀치 줌 시작
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        pinchStartZoom = camZoomRef.current;
+        dragRef.current.dragging = false;
+        downInfo = null;
+        return;
+      }
+
+      // PC 우클릭 / Shift 드래그 회전
+      if (e.button === 2 || e.shiftKey) {
+        dragRef.current = { dragging: true, lastX: e.clientX };
+        return;
+      }
+
+      // 터치 또는 좌클릭: 이동량 체크 후 탭이면 이동/상호작용, 드래그면 카메라 회전!
+      downInfo = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        moved: false,
+        isTouch: e.pointerType === 'touch'
+      };
+    };
+
     const onPointerMove = (e) => {
-      if (!dragRef.current.dragging) return;
-      const dx = e.clientX - dragRef.current.lastX;
-      dragRef.current.lastX = e.clientX;
-      camAngleRef.current -= dx * 0.007;
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      // 2손가락 핀치 줌
+      if (activePointers.size === 2 && pinchStartDist > 0) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (dist > 10) {
+          camZoomRef.current = Math.max(0.65, Math.min(1.65, pinchStartZoom * (pinchStartDist / dist)));
+        }
+        return;
+      }
+
+      if (dragRef.current.dragging) {
+        const dx = e.clientX - dragRef.current.lastX;
+        dragRef.current.lastX = e.clientX;
+        camAngleRef.current -= dx * 0.007;
+        return;
+      }
+
+      if (downInfo && downInfo.id === e.pointerId && downInfo.isTouch) {
+        const totalMove = Math.hypot(e.clientX - downInfo.startX, e.clientY - downInfo.startY);
+        if (totalMove > 10) {
+          downInfo.moved = true;
+          const dx = e.clientX - downInfo.lastX;
+          camAngleRef.current -= dx * 0.0085;
+        }
+        downInfo.lastX = e.clientX;
+      }
     };
-    const onPointerUp = () => {
+
+    const onPointerUp = (e) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) pinchStartDist = 0;
       dragRef.current.dragging = false;
+
+      if (downInfo && downInfo.id === e.pointerId) {
+        if (!downInfo.moved) {
+          performTapRaycast(e.clientX, e.clientY);
+        }
+        downInfo = null;
+      }
     };
+
     const onContextMenu = (e) => e.preventDefault();
     const onWheel = (e) => {
       e.preventDefault();
-      camZoomRef.current = Math.max(0.65, Math.min(1.55, camZoomRef.current + e.deltaY * 0.0008));
+      camZoomRef.current = Math.max(0.65, Math.min(1.65, camZoomRef.current + e.deltaY * 0.0008));
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     renderer.domElement.addEventListener('contextmenu', onContextMenu);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
@@ -1109,6 +1185,7 @@ export default function AppleTreeMap3D({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.dispose();
