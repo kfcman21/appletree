@@ -256,7 +256,7 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
                   <input
                     type="number"
                     min={1}
-                    max={50}
+                    max={200}
                     value={studentNumber}
                     onChange={(e) => setStudentNumber(e.target.value)}
                     placeholder="예: 7"
@@ -390,11 +390,11 @@ export default function LandingPage({ onStudentJoined, onTeacherLoggedIn }) {
                   </label>
                   <div className="form-row-2">
                     <label className="field">
-                      <span>학급 학생 수 (1~N번)</span>
+                      <span>학급 학생 수 (1~200번)</span>
                       <input
                         type="number"
                         min={5}
-                        max={50}
+                        max={200}
                         value={newStudentCount}
                         onChange={(e) => setNewStudentCount(e.target.value)}
                         required

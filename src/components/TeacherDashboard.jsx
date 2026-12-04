@@ -89,15 +89,34 @@ export default function TeacherDashboard({ session, onExit }) {
       setLiveAlert(warning);
     });
 
-    // Serverless(Vercel) 자동 폴링 폴백
+    // Serverless(Vercel) 버전 델타 자동 폴링 폴백 (변경 없으면 초경량 응답!)
+    let currentVer = session.initialData?.version || 1;
     const poll = setInterval(async () => {
-      if (socketConnected) return;
+      if (socketConnected || document.hidden) return;
       try {
-        const res = await fetch(`/api/teacher/${code}/dashboard`, {
+        const res = await fetch(`/api/teacher/${code}/dashboard?v=${currentVer}`, {
           headers: { 'x-teacher-pin': teacherPin }
         });
         if (!res.ok) return;
         const updated = await res.json();
+        if (updated?.unchanged) {
+          if (Array.isArray(updated.onlineNumbers)) {
+            setData((prev) => {
+              if (!prev) return prev;
+              const onlineSet = new Set(updated.onlineNumbers);
+              return {
+                ...prev,
+                onlineNumbers: updated.onlineNumbers,
+                studentRoster: (prev.studentRoster || []).map((s) => ({
+                  ...s,
+                  online: onlineSet.has(s.number)
+                }))
+              };
+            });
+          }
+          return;
+        }
+        if (updated?.version) currentVer = updated.version;
         setData(updated);
         const newestWarn = updated?.warnings?.[0];
         if (newestWarn && newestWarn.id !== lastWarnId) {
@@ -107,7 +126,7 @@ export default function TeacherDashboard({ session, onExit }) {
       } catch {
         // ignore transient error
       }
-    }, 2500);
+    }, 3200);
 
     return () => {
       clearInterval(poll);

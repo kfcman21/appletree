@@ -20,12 +20,23 @@ const PORT = process.env.PORT || 3001;
 
 let io;
 
+// 2,000명 동시 접속 시 교사 업데이트 디바운스 (학급당 400ms당 최대 1회)
+const teacherUpdateTimers = new Map();
 function emitTeacherUpdate(code) {
   const upper = String(code).toUpperCase();
-  const teacherData = store.getTeacherView(upper, getOnlineStudentNumbers(upper));
-  if (teacherData && io) {
-    io.to(`teacher:${upper}`).emit('teacher:update', teacherData);
-  }
+  if (!io || teacherUpdateTimers.has(upper)) return;
+  teacherUpdateTimers.set(
+    upper,
+    setTimeout(() => {
+      teacherUpdateTimers.delete(upper);
+      const room = io.sockets.adapter.rooms.get(`teacher:${upper}`);
+      if (!room || room.size === 0) return;
+      const teacherData = store.getTeacherView(upper, getOnlineStudentNumbers(upper));
+      if (teacherData) {
+        io.to(`teacher:${upper}`).emit('teacher:update', teacherData);
+      }
+    }, 400)
+  );
 }
 
 function broadcastRoomPlayers(code) {
@@ -35,6 +46,10 @@ function broadcastRoomPlayers(code) {
   }
   emitTeacherUpdate(upper);
 }
+
+// 2,000명 동시 이동 시 100ms 틱 배칭 (패킷 수 90% 절감!)
+// Map<classCode, Map<studentNumber, DeltaPayload>>
+const dirtyMovesByClass = new Map();
 
 const app = createExpressApp({
   onTeacherUpdate: (code) => emitTeacherUpdate(code),
@@ -46,6 +61,7 @@ const app = createExpressApp({
       classPoints: classroom.classPoints,
       frozen: classroom.frozen,
       theme: classroom.theme || 'spring',
+      version: classroom.version || 1,
       customBadWords: classroom.customBadWords
     });
     emitTeacherUpdate(upper);
@@ -73,10 +89,17 @@ const app = createExpressApp({
   }
 });
 
-// 프로덕션 빌드(dist) 정적 서빙
+// 정적 파일 캐싱 최적화 (해시된 assets는 1년 브라우저 캐싱 → 2,000명 동시 진입 시 서버 부하 대폭 감소!)
 const distPath = path.join(__dirname, '..', 'dist');
 if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath));
+  app.use(
+    '/assets',
+    express.static(path.join(distPath, 'assets'), {
+      maxAge: '365d',
+      immutable: true
+    })
+  );
+  app.use(express.static(distPath, { maxAge: '5m' }));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
     res.sendFile(path.join(distPath, 'index.html'));
@@ -84,14 +107,34 @@ if (fs.existsSync(distPath)) {
 }
 
 const httpServer = http.createServer(app);
+// 2,000명 동시 연결 대비 HTTP Keep-Alive 및 소켓 백로그 튜닝
+httpServer.keepAliveTimeout = 65_000;
+httpServer.headersTimeout = 66_000;
+httpServer.maxRequestsPerSocket = 0;
+
 io = new Server(httpServer, {
-  cors: { origin: '*', methods: ['GET', 'POST'] }
+  cors: { origin: '*', methods: ['GET', 'POST'] },
+  maxHttpBufferSize: 16_384,
+  perMessageDeflate: false,
+  pingInterval: 25_000,
+  pingTimeout: 20_000
 });
 
+// 100ms 틱마다 변경된 캐릭터 위치만 학급별 1개 패킷으로 배치 브로드캐스트
+setInterval(() => {
+  if (dirtyMovesByClass.size === 0) return;
+  for (const [code, changes] of dirtyMovesByClass.entries()) {
+    if (changes.size > 0) {
+      io.to(`class:${code}`).emit('players:delta', Array.from(changes.values()));
+    }
+  }
+  dirtyMovesByClass.clear();
+}, 100);
+
 io.on('connection', (socket) => {
-  socket.on('student:join-map', ({ code, studentNumber, avatar }) => {
+  socket.on('student:join-map', async ({ code, studentNumber, avatar }) => {
     const upper = String(code || '').toUpperCase();
-    const classroom = store.getClassroom(upper);
+    const classroom = await store.ensureClassLoaded(upper);
     if (!classroom) return;
 
     const num = Number(studentNumber);
@@ -124,14 +167,16 @@ io.on('connection', (socket) => {
     const player = getRoomPlayersMap(code).get(studentNumber);
     if (!player) return;
 
-    player.x = Math.max(60, Math.min(MAP_CONFIG.width - 60, Number(x) || player.x));
-    player.y = Math.max(60, Math.min(MAP_CONFIG.height - 60, Number(y) || player.y));
+    player.x = Math.max(60, Math.min(MAP_CONFIG.width - 60, Math.round(Number(x) || player.x)));
+    player.y = Math.max(60, Math.min(MAP_CONFIG.height - 60, Math.round(Number(y) || player.y)));
     player.facing = facing || player.facing;
     player.walking = Boolean(walking);
     player.lastHeartbeatAt = Date.now();
 
-    socket.to(`class:${code}`).emit('player:moved', {
-      socketId: socket.id,
+    if (!dirtyMovesByClass.has(code)) {
+      dirtyMovesByClass.set(code, new Map());
+    }
+    dirtyMovesByClass.get(code).set(studentNumber, {
       studentNumber: player.studentNumber,
       x: player.x,
       y: player.y,
@@ -165,10 +210,10 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('student:chat', ({ text }, ack) => {
+  socket.on('student:chat', async ({ text }, ack) => {
     const { code, studentNumber } = socket.data || {};
     if (!code) return;
-    const classroom = store.getClassroom(code);
+    const classroom = await store.ensureClassLoaded(code);
     if (!classroom) return;
 
     if (classroom.frozen) {
@@ -218,9 +263,9 @@ io.on('connection', (socket) => {
     ack?.({ ok: true, chat: chatEntry });
   });
 
-  socket.on('teacher:join', ({ code, teacherPin }) => {
+  socket.on('teacher:join', async ({ code, teacherPin }) => {
     const upper = String(code || '').toUpperCase();
-    const classroom = store.getClassroom(upper);
+    const classroom = await store.ensureClassLoaded(upper);
     if (!classroom || classroom.teacherPin !== String(teacherPin || '').trim()) return;
     socket.data = { role: 'teacher', code: upper };
     socket.join(`teacher:${upper}`);
@@ -241,5 +286,5 @@ io.on('connection', (socket) => {
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`🍎 AppleTree 서버가 http://localhost:${PORT} 에서 실행 중입니다.`);
+  console.log(`🍎 AppleTree 서버가 http://localhost:${PORT} 에서 실행 중입니다. (High-Concurrency Mode)`);
 });

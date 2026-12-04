@@ -67,11 +67,14 @@ export default function StudentWorld({ session, onExit }) {
   const socketRef = useRef(null);
   const socketConnectedRef = useRef(false);
   const latestPosRef = useRef({ x: 700, y: 605, facing: 'down', walking: false });
+  const lastMoveTimeRef = useRef(Date.now());
+  const viewVersionRef = useRef(session.initialView?.version || 1);
   const avatarRef = useRef(avatar);
   const lastGiftIdRef = useRef(session.initialView?.teacherGifts?.[0]?.id || null);
   const chatEndRef = useRef(null);
 
   avatarRef.current = avatar;
+  if (view?.version) viewVersionRef.current = view.version;
 
   const showToast = (text, kind = 'success') => {
     setToast({ text, kind, id: Date.now() });
@@ -128,6 +131,18 @@ export default function StudentWorld({ session, onExit }) {
             ? { ...p, x: moved.x, y: moved.y, facing: moved.facing, walking: moved.walking }
             : p
         )
+      );
+    });
+
+    // 100ms 틱 배칭 델타 이동 패킷 수신 (2,000명 동시 접속 최적화)
+    socket.on('players:delta', (batch) => {
+      if (!Array.isArray(batch) || batch.length === 0) return;
+      const byNum = new Map(batch.map((b) => [Number(b.studentNumber), b]));
+      setPlayers((prev) =>
+        prev.map((p) => {
+          const d = byNum.get(Number(p.studentNumber));
+          return d ? { ...p, x: d.x, y: d.y, facing: d.facing, walking: d.walking } : p;
+        })
       );
     });
 
@@ -191,9 +206,27 @@ export default function StudentWorld({ session, onExit }) {
       }
     });
 
-    // Serverless(Vercel) HTTP Heartbeat 폴백
+    // Serverless(Vercel) 적응형 지터 Heartbeat + 버전 델타 동기화 (2,000명 동시 접속 최적화)
+    let cancelled = false;
+    let pollTimer = null;
+    let errorBackoff = 0;
+
+    const scheduleNextHeartbeat = (immediate = false) => {
+      if (cancelled) return;
+      if (pollTimer) clearTimeout(pollTimer);
+      const isIdle = Date.now() - lastMoveTimeRef.current > 8000;
+      const baseMs = immediate ? 600 : isIdle ? 4200 : 2000;
+      const jitterMs = Math.floor(Math.random() * 650);
+      const backoffMs = Math.min(8000, errorBackoff * 1500);
+      pollTimer = setTimeout(doHeartbeat, baseMs + jitterMs + backoffMs);
+    };
+
     const doHeartbeat = async () => {
-      if (socketConnectedRef.current) return;
+      if (cancelled) return;
+      if (socketConnectedRef.current || document.hidden) {
+        scheduleNextHeartbeat();
+        return;
+      }
       try {
         const res = await fetch(`/api/student/${code}/heartbeat`, {
           method: 'POST',
@@ -201,13 +234,20 @@ export default function StudentWorld({ session, onExit }) {
           body: JSON.stringify({
             studentNumber,
             avatar: avatarRef.current,
+            clientVersion: viewVersionRef.current,
             ...latestPosRef.current
           })
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          errorBackoff = Math.min(5, errorBackoff + 1);
+          scheduleNextHeartbeat();
+          return;
+        }
+        errorBackoff = 0;
         const data = await res.json();
         if (Array.isArray(data.players)) setPlayers(data.players);
-        if (data.view) {
+        if (data.version) viewVersionRef.current = data.version;
+        if (!data.unchanged && data.view) {
           setView(data.view);
           if (Array.isArray(data.view.recentChats)) {
             setChats(data.view.recentChats);
@@ -219,16 +259,24 @@ export default function StudentWorld({ session, onExit }) {
           }
         }
       } catch {
-        // ignore transient network hiccup
+        errorBackoff = Math.min(5, errorBackoff + 1);
+      } finally {
+        scheduleNextHeartbeat();
       }
     };
 
-    const initialTimer = setTimeout(doHeartbeat, 900);
-    const pollInterval = setInterval(doHeartbeat, 1800);
+    const onVisibilityChange = () => {
+      if (!document.hidden && !socketConnectedRef.current) {
+        scheduleNextHeartbeat(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    scheduleNextHeartbeat(true);
 
     return () => {
-      clearTimeout(initialTimer);
-      clearInterval(pollInterval);
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       socket.disconnect();
     };
   }, [code, studentNumber]);
@@ -239,6 +287,7 @@ export default function StudentWorld({ session, onExit }) {
 
   const handleMove = (pos) => {
     latestPosRef.current = pos;
+    lastMoveTimeRef.current = Date.now();
     if (socketConnectedRef.current) {
       socketRef.current?.emit('student:move', pos);
     }

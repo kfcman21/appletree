@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -6,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-const DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'appletree-data') : path.join(__dirname, 'data');
-const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'appletree-shards')
+  : path.join(__dirname, 'data', 'classes');
 
 const KV_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
 const KV_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
-const KV_KEY = 'appletree:store:v1';
+const KV_TTL_MS = 2000; // 학급당 인메모리 캐시 TTL (동시 2000명 시 Redis 과부하 방지)
+const MAX_CACHED_CLASSES = 500;
 
 function createId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -19,7 +22,7 @@ function createId(prefix = 'id') {
 
 export function generateClassCode(existingCodes = new Set()) {
   const prefixes = ['APPLE', 'TREE', 'HAPPY', 'PEACE', 'FRUIT'];
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 40; i++) {
     const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
     const num = Math.floor(10 + Math.random() * 89);
     const code = `${prefix.slice(0, 4)}${num}`;
@@ -49,14 +52,15 @@ function ensureStudentRecord(classroom, studentNumber, avatar = 'apple') {
   return classroom.students[key];
 }
 
-function createSeedData() {
+function createDemoClassroom() {
   const now = Date.now();
-  const demoClass = {
+  return {
     code: 'APPLE1',
     name: '5학년 2반 사과나무 (체험용)',
     teacherPin: '1234',
     studentCount: 25,
     theme: 'spring',
+    version: 1,
     frozen: false,
     customBadWords: [],
     mutedStudents: {},
@@ -71,10 +75,7 @@ function createSeedData() {
       }
     ],
     createdAt: new Date(now - 3600_000 * 5).toISOString(),
-    classPoints: {
-      applePoints: 45,
-      happinessPoints: 65
-    },
+    classPoints: { applePoints: 45, happinessPoints: 65 },
     students: {
       '1': { number: 1, avatar: 'apple', applePoints: 20, happinessPoints: 25, warningCount: 0, sentCount: 2, receivedCount: 1, reconciledCount: 1, lastSeenAt: new Date(now - 600_000).toISOString() },
       '3': { number: 3, avatar: 'rabbit', applePoints: 25, happinessPoints: 15, warningCount: 0, sentCount: 1, receivedCount: 2, reconciledCount: 1, lastSeenAt: new Date(now - 500_000).toISOString() },
@@ -135,99 +136,229 @@ function createSeedData() {
     ],
     warnings: []
   };
-
-  return {
-    classrooms: {
-      APPLE1: demoClass
-    }
-  };
 }
 
-class Store {
+function safeCode(code) {
+  return String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+}
+
+// 학급 단위 샤딩 + 비동기 디바운스 I/O + Upstash Redis 학급별 키 분할 스토어
+class ShardedStore {
   constructor() {
-    this.data = { classrooms: {} };
-    this.remoteLoadedAt = 0;
-    this.load();
+    this.classrooms = new Map(); // code -> classroom
+    this.kvLoadedAt = new Map(); // code -> timestamp
+    this.dirtyTimers = new Map(); // code -> timeout
+    this.inflightKv = new Map(); // code -> Promise (stampede 방지)
+    this.initLocalDir();
   }
 
   hasRemoteKV() {
     return Boolean(KV_URL && KV_TOKEN);
   }
 
-  async syncFromRemote(force = false) {
-    if (!this.hasRemoteKV()) return;
-    if (!force && Date.now() - this.remoteLoadedAt < 1500) return;
+  initLocalDir() {
     try {
-      const res = await fetch(`${KV_URL}/get/${encodeURIComponent(KV_KEY)}`, {
-        headers: { Authorization: `Bearer ${KV_TOKEN}` }
-      });
-      if (!res.ok) return;
-      const json = await res.json();
-      if (json?.result) {
-        const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
-        if (parsed?.classrooms) {
-          this.data = parsed;
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      // 기존 샤드 파일 로드
+      const files = fs.readdirSync(DATA_DIR).filter((f) => f.endsWith('.json'));
+      for (const f of files) {
+        try {
+          const raw = fs.readFileSync(path.join(DATA_DIR, f), 'utf-8');
+          const cls = JSON.parse(raw);
+          if (cls?.code) {
+            if (!cls.version) cls.version = 1;
+            this.classrooms.set(cls.code, cls);
+          }
+        } catch {
+          // ignore malformed shard
         }
       }
-      this.remoteLoadedAt = Date.now();
-    } catch (err) {
-      console.error('[Store] KV sync error:', err.message);
+      if (!this.classrooms.has('APPLE1')) {
+        const demo = createDemoClassroom();
+        this.classrooms.set('APPLE1', demo);
+        this.schedulePersist('APPLE1');
+      }
+    } catch {
+      this.classrooms.set('APPLE1', createDemoClassroom());
     }
   }
 
-  persistRemote() {
-    if (!this.hasRemoteKV()) return;
-    fetch(`${KV_URL}/set/${encodeURIComponent(KV_KEY)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${KV_TOKEN}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(this.data)
-    }).catch((err) => {
-      console.error('[Store] KV save error:', err.message);
-    });
-  }
-
-  load() {
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+  evictIfNeeded() {
+    if (this.classrooms.size <= MAX_CACHED_CLASSES) return;
+    for (const key of this.classrooms.keys()) {
+      if (key !== 'APPLE1' && !this.dirtyTimers.has(key)) {
+        this.classrooms.delete(key);
+        this.kvLoadedAt.delete(key);
+        if (this.classrooms.size <= MAX_CACHED_CLASSES) break;
       }
-      if (fs.existsSync(DATA_FILE)) {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        this.data = JSON.parse(raw);
-        if (!this.data.classrooms) this.data.classrooms = {};
-      } else {
-        this.data = createSeedData();
-        this.save();
-      }
-    } catch (err) {
-      console.error('[Store] Failed to load store.json, using in-memory seed:', err.message);
-      this.data = createSeedData();
     }
   }
 
-  save() {
-    this.persistRemote();
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+  // 학급 단위로만 원격 KV 동기화 (request coalescing으로 2000명 동시 요청 시 stampede 차단!)
+  async ensureClassLoaded(rawCode, force = false) {
+    const code = safeCode(rawCode);
+    if (!code) return null;
+
+    if (!this.hasRemoteKV()) {
+      return this.classrooms.get(code) || null;
+    }
+
+    const lastLoad = this.kvLoadedAt.get(code) || 0;
+    if (!force && this.classrooms.has(code) && Date.now() - lastLoad < KV_TTL_MS) {
+      return this.classrooms.get(code);
+    }
+
+    if (this.inflightKv.has(code)) {
+      return this.inflightKv.get(code);
+    }
+
+    const p = (async () => {
+      try {
+        const key = `appletree:class:${code}`;
+        const res = await fetch(`${KV_URL}/get/${encodeURIComponent(key)}`, {
+          headers: { Authorization: `Bearer ${KV_TOKEN}` }
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.result) {
+            const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
+            if (parsed?.code) {
+              if (!parsed.version) parsed.version = 1;
+              this.classrooms.set(code, parsed);
+              this.evictIfNeeded();
+            }
+          } else if (code === 'APPLE1' && !this.classrooms.has('APPLE1')) {
+            this.classrooms.set('APPLE1', createDemoClassroom());
+          }
+        }
+        this.kvLoadedAt.set(code, Date.now());
+      } catch (err) {
+        console.error(`[Store] KV read failed for ${code}:`, err.message);
+      } finally {
+        this.inflightKv.delete(code);
       }
-      fs.writeFileSync(DATA_FILE, JSON.stringify(this.data, null, 2), 'utf-8');
-    } catch (err) {
-      console.error('[Store] Failed to save store.json:', err.message);
+      return this.classrooms.get(code) || null;
+    })();
+
+    this.inflightKv.set(code, p);
+    return p;
+  }
+
+  // 비동기 디바운스 저장: 이벤트 루프 블로킹 0ms!
+  schedulePersist(rawCode, bumpVersion = true) {
+    const code = safeCode(rawCode);
+    const cls = this.classrooms.get(code);
+    if (!cls) return;
+
+    if (bumpVersion) {
+      cls.version = (cls.version || 1) + 1;
+    }
+
+    // Serverless에서는 응답 전 즉시 비동기 flush, 상시 서버에서는 350ms 디바운스 배치
+    const delay = IS_SERVERLESS ? 0 : 350;
+    if (this.dirtyTimers.has(code)) {
+      clearTimeout(this.dirtyTimers.get(code));
+    }
+
+    const flush = async () => {
+      this.dirtyTimers.delete(code);
+      const current = this.classrooms.get(code);
+      if (!current) return;
+      const serialized = JSON.stringify(current);
+
+      if (this.hasRemoteKV()) {
+        const key = `appletree:class:${code}`;
+        fetch(`${KV_URL}/set/${encodeURIComponent(key)}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${KV_TOKEN}`,
+            'Content-Type': 'application/json'
+          },
+          body: serialized
+        }).catch((err) => console.error(`[Store] KV write failed for ${code}:`, err.message));
+      }
+
+      try {
+        await fsp.mkdir(DATA_DIR, { recursive: true });
+        const target = path.join(DATA_DIR, `${code}.json`);
+        const tmp = path.join(DATA_DIR, `${code}_${process.pid}_${Date.now()}.tmp`);
+        await fsp.writeFile(tmp, serialized, 'utf-8');
+        await fsp.rename(tmp, target);
+      } catch {
+        // fallback direct write on drives that restrict rapid rename
+        try {
+          await fsp.writeFile(path.join(DATA_DIR, `${code}.json`), serialized, 'utf-8');
+        } catch {
+          // ignore readonly FS
+        }
+      }
+    };
+
+    if (delay === 0) {
+      flush();
+    } else {
+      this.dirtyTimers.set(code, setTimeout(flush, delay));
+    }
+  }
+
+  // Upstash Redis 기반 분산 프레즌스 (선택적 - 여러 서버리스 인스턴스 간 2000명 위치 공유!)
+  async syncDistributedPresence(rawCode, playerObj) {
+    if (!this.hasRemoteKV()) return null;
+    const code = safeCode(rawCode);
+    const key = `appletree:presence:${code}`;
+    try {
+      const payload = JSON.stringify({ ...playerObj, ts: Date.now() });
+      // HSET + EXPIRE + HGETALL 파이프라인 1회 왕복!
+      const res = await fetch(`${KV_URL}/pipeline`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${KV_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify([
+          ['HSET', key, String(playerObj.studentNumber), payload],
+          ['EXPIRE', key, 60],
+          ['HGETALL', key]
+        ])
+      });
+      if (!res.ok) return null;
+      const pipe = await res.json();
+      const rawHash = pipe?.[2]?.result;
+      if (!Array.isArray(rawHash)) return null;
+
+      const now = Date.now();
+      const players = [];
+      for (let i = 0; i < rawHash.length; i += 2) {
+        try {
+          const item = JSON.parse(rawHash[i + 1]);
+          if (item && now - (item.ts || 0) < 18_000) {
+            players.push(item);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return players;
+    } catch {
+      return null;
     }
   }
 
   getClassroom(code) {
-    if (!code) return null;
-    return this.data.classrooms[String(code).trim().toUpperCase()] || null;
+    const clean = safeCode(code);
+    if (!clean) return null;
+    return this.classrooms.get(clean) || null;
+  }
+
+  getClassCount() {
+    return this.classrooms.size;
   }
 
   createClassroom({ name, studentCount, teacherPin, customCode }) {
-    const existing = new Set(Object.keys(this.data.classrooms));
-    let code = customCode ? String(customCode).trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+    const existing = new Set(this.classrooms.keys());
+    let code = customCode ? safeCode(customCode) : '';
     if (!code || code.length < 4 || existing.has(code)) {
       code = generateClassCode(existing);
     }
@@ -235,8 +366,10 @@ class Store {
       code,
       name: String(name || '우리 반 사과나무').trim().slice(0, 40),
       teacherPin: String(teacherPin || '1234').trim().slice(0, 12),
-      studentCount: Math.max(5, Math.min(50, Number(studentCount) || 25)),
+      // 최대 200명까지 지원 (소규모 학급~학년 전체 행사방 대응)
+      studentCount: Math.max(5, Math.min(200, Number(studentCount) || 25)),
       theme: 'spring',
+      version: 1,
       frozen: false,
       customBadWords: [],
       mutedStudents: {},
@@ -248,8 +381,9 @@ class Store {
       chatLogs: [],
       warnings: []
     };
-    this.data.classrooms[code] = classroom;
-    this.save();
+    this.classrooms.set(code, classroom);
+    this.evictIfNeeded();
+    this.schedulePersist(code, false);
     return classroom;
   }
 
@@ -257,7 +391,8 @@ class Store {
     const classroom = this.getClassroom(code);
     if (!classroom) return null;
     const student = ensureStudentRecord(classroom, studentNumber, avatar);
-    this.save();
+    // 단순 학생 입장/아바타 등록은 학급 콘텐츠 버전을 올리지 않아 동시 입장 시 불필요한 view 재전송 방지
+    this.schedulePersist(classroom.code, false);
     return student;
   }
 
@@ -285,6 +420,9 @@ class Store {
     };
 
     classroom.messages.unshift(msg);
+    if (classroom.messages.length > 1000) {
+      classroom.messages = classroom.messages.slice(0, 1000);
+    }
     sender.sentCount += 1;
     receiver.receivedCount += 1;
 
@@ -302,7 +440,7 @@ class Store {
       classroom.classPoints.applePoints += 15;
     }
 
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return { message: msg, gainedApple, gainedHappiness, classroom };
   }
 
@@ -339,7 +477,7 @@ class Store {
       classroom.classPoints.happinessPoints += 15;
     }
 
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return { message: msg, alreadyReconciled: false, classroom };
   }
 
@@ -354,10 +492,10 @@ class Store {
       createdAt: new Date().toISOString()
     };
     classroom.chatLogs.unshift(entry);
-    if (classroom.chatLogs.length > 200) {
-      classroom.chatLogs = classroom.chatLogs.slice(0, 200);
+    if (classroom.chatLogs.length > 120) {
+      classroom.chatLogs = classroom.chatLogs.slice(0, 120);
     }
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return entry;
   }
 
@@ -389,7 +527,7 @@ class Store {
     if (classroom.warnings.length > 300) {
       classroom.warnings = classroom.warnings.slice(0, 300);
     }
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return { warning, student, autoMuted };
   }
 
@@ -397,12 +535,9 @@ class Store {
     const classroom = this.getClassroom(code);
     if (!classroom) return null;
     const key = String(studentNumber);
-    if (muted) {
-      classroom.mutedStudents[key] = true;
-    } else {
-      delete classroom.mutedStudents[key];
-    }
-    this.save();
+    if (muted) classroom.mutedStudents[key] = true;
+    else delete classroom.mutedStudents[key];
+    this.schedulePersist(classroom.code, true);
     return classroom;
   }
 
@@ -412,7 +547,7 @@ class Store {
     const student = ensureStudentRecord(classroom, studentNumber);
     student.warningCount = 0;
     delete classroom.mutedStudents[String(studentNumber)];
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return classroom;
   }
 
@@ -420,7 +555,7 @@ class Store {
     const classroom = this.getClassroom(code);
     if (!classroom) return null;
     classroom.frozen = Boolean(frozen);
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return classroom;
   }
 
@@ -434,7 +569,7 @@ class Store {
           .filter((w) => w.length >= 1 && w.length <= 20)
       )
     );
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return classroom;
   }
 
@@ -444,7 +579,7 @@ class Store {
     const msg = classroom.messages.find((m) => m.id === messageId);
     if (!msg) return null;
     msg.hiddenByTeacher = Boolean(hidden);
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return msg;
   }
 
@@ -454,7 +589,7 @@ class Store {
     const allowed = ['spring', 'autumn', 'winter', 'night'];
     if (!allowed.includes(theme)) return null;
     classroom.theme = theme;
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return classroom;
   }
 
@@ -504,7 +639,7 @@ class Store {
     if (classroom.teacherGifts.length > 100) {
       classroom.teacherGifts = classroom.teacherGifts.slice(0, 100);
     }
-    this.save();
+    this.schedulePersist(classroom.code, true);
     return { gift, classroom };
   }
 
@@ -516,6 +651,7 @@ class Store {
 
     const publicFruits = classroom.messages
       .filter((m) => !m.hiddenByTeacher && (m.isPublic || m.status === 'reconciled'))
+      .slice(0, 80)
       .map((m) => ({
         id: m.id,
         fromNumber: m.isPublic ? m.fromNumber : null,
@@ -529,22 +665,22 @@ class Store {
         createdAt: m.reconciledAt || m.createdAt
       }));
 
-    const inbox = classroom.messages.filter(
-      (m) => !m.hiddenByTeacher && Number(m.toNumber) === num
-    );
-    const outbox = classroom.messages.filter(
-      (m) => !m.hiddenByTeacher && Number(m.fromNumber) === num
-    );
-
-    const myTeacherGifts = (classroom.teacherGifts || []).filter(
-      (g) => g.targetNumber === 'all' || Number(g.targetNumber) === num
-    );
+    const inbox = classroom.messages
+      .filter((m) => !m.hiddenByTeacher && Number(m.toNumber) === num)
+      .slice(0, 80);
+    const outbox = classroom.messages
+      .filter((m) => !m.hiddenByTeacher && Number(m.fromNumber) === num)
+      .slice(0, 80);
+    const myTeacherGifts = (classroom.teacherGifts || [])
+      .filter((g) => g.targetNumber === 'all' || Number(g.targetNumber) === num)
+      .slice(0, 40);
 
     return {
       code: classroom.code,
       name: classroom.name,
       studentCount: classroom.studentCount,
       theme: classroom.theme || 'spring',
+      version: classroom.version || 1,
       frozen: classroom.frozen,
       customBadWords: classroom.customBadWords,
       isMuted: Boolean(classroom.mutedStudents[String(num)]),
@@ -562,6 +698,7 @@ class Store {
     const classroom = this.getClassroom(code);
     if (!classroom) return null;
 
+    const onlineSet = new Set(onlineNumbers);
     const studentRoster = [];
     for (let n = 1; n <= classroom.studentCount; n++) {
       const rec = classroom.students[String(n)] || {
@@ -577,7 +714,7 @@ class Store {
       };
       studentRoster.push({
         ...rec,
-        online: onlineNumbers.includes(n),
+        online: onlineSet.has(n),
         muted: Boolean(classroom.mutedStudents[String(n)])
       });
     }
@@ -587,17 +724,18 @@ class Store {
       name: classroom.name,
       studentCount: classroom.studentCount,
       theme: classroom.theme || 'spring',
+      version: classroom.version || 1,
       frozen: classroom.frozen,
       customBadWords: classroom.customBadWords,
       classPoints: classroom.classPoints,
       onlineNumbers,
       studentRoster,
-      messages: classroom.messages,
-      chatLogs: classroom.chatLogs,
-      warnings: classroom.warnings,
-      teacherGifts: classroom.teacherGifts || []
+      messages: classroom.messages.slice(0, 200),
+      chatLogs: classroom.chatLogs.slice(0, 100),
+      warnings: classroom.warnings.slice(0, 150),
+      teacherGifts: (classroom.teacherGifts || []).slice(0, 50)
     };
   }
 }
 
-export const store = new Store();
+export const store = new ShardedStore();

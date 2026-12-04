@@ -949,12 +949,12 @@ export default function AppleTreeMap3D({
 
       renderer.render(scene, camera);
 
-      // 7. 3D 캐릭터 머리 위 이름표·말풍선 2D 투영 (60ms 간격으로 React 부하 최소화)
-      if (now - uiTick > 60) {
+      // 7. 3D 캐릭터 머리 위 이름표·말풍선 2D 투영 (화면 밖 클리핑 + 최대 32개 근거리 우선 LOD)
+      if (now - uiTick > 80) {
         uiTick = now;
         const w = container.clientWidth;
         const h = container.clientHeight;
-        const nextLabels = [];
+        const candidates = [];
 
         for (const p of currentPlayers) {
           const num = Number(p.studentNumber);
@@ -964,21 +964,26 @@ export default function AppleTreeMap3D({
 
           projVec.set(mesh.position.x, 2.55, mesh.position.z);
           projVec.project(camera);
-          if (projVec.z > 1) continue;
+          if (projVec.z > 1 || projVec.x < -1.15 || projVec.x > 1.15 || projVec.y < -1.15 || projVec.y > 1.15) {
+            continue;
+          }
 
           const sx = (projVec.x * 0.5 + 0.5) * w;
           const sy = (-projVec.y * 0.5 + 0.5) * h;
+          const distSq = (mesh.position.x - toWorldX(pos.x)) ** 2 + (mesh.position.z - toWorldZ(pos.y)) ** 2;
 
-          nextLabels.push({
+          candidates.push({
             num,
             isMe,
+            distSq: isMe ? -1 : distSq,
             x: sx,
             y: sy,
             chat: p.chatText && p.chatExpiresAt > now ? p.chatText : '',
             emote: p.emote && p.emoteExpiresAt > now ? p.emote : ''
           });
         }
-        setLabels(nextLabels);
+        candidates.sort((a, b) => a.distSq - b.distSq);
+        setLabels(candidates.slice(0, 32));
 
         const near = computeNearby();
         setNearbyPrompt((prev) => {

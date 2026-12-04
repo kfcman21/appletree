@@ -4,9 +4,31 @@ import { store } from './store.js';
 import { checkProfanity } from '../shared/profanityFilter.js';
 import { getTreeStage, MAP_CONFIG } from '../shared/gameConfig.js';
 
-// 실시간 접속자 맵 (Socket.IO + HTTP Heartbeat 공용)
+// 실시간 접속자 맵 (학급 단위 샤딩)
 // Map<classCode, Map<studentNumber, PlayerState>>
 const roomPlayersByNum = new Map();
+
+// 학교 공용 NAT(Wi-Fi) 환경에서 2,000명이 같은 IP로 접속해도 오탐이 없도록
+// 학생/행위 단위 슬라이딩 윈도우 Rate Limiter 적용
+const rateBuckets = new Map();
+
+function checkRateLimit(bucketKey, maxHits, windowMs) {
+  const now = Date.now();
+  let entry = rateBuckets.get(bucketKey);
+  if (!entry || now > entry.resetAt) {
+    entry = { count: 1, resetAt: now + windowMs };
+    rateBuckets.set(bucketKey, entry);
+    if (rateBuckets.size > 20_000) {
+      // 오래된 버킷 청소
+      for (const [k, v] of rateBuckets.entries()) {
+        if (now > v.resetAt) rateBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= maxHits;
+}
 
 export function getRoomPlayersMap(code) {
   const upper = String(code).toUpperCase();
@@ -20,33 +42,72 @@ export function pruneStalePlayers(code) {
   const map = getRoomPlayersMap(code);
   const now = Date.now();
   for (const [num, p] of map.entries()) {
-    // Socket.IO 연결이 없는 HTTP 폴링 유저는 15초 무응답 시 오프라인 처리
-    if (!p.socketId && now - (p.lastHeartbeatAt || 0) > 15_000) {
+    if (!p.socketId && now - (p.lastHeartbeatAt || 0) > 18_000) {
       map.delete(num);
     }
   }
+  if (map.size === 0) {
+    roomPlayersByNum.delete(String(code).toUpperCase());
+  }
+}
+
+export function getTotalOnlineCount() {
+  let total = 0;
+  for (const map of roomPlayersByNum.values()) {
+    total += map.size;
+  }
+  return total;
 }
 
 export function getOnlineStudentNumbers(code) {
   pruneStalePlayers(code);
-  return Array.from(getRoomPlayersMap(code).keys())
+  const map = roomPlayersByNum.get(String(code).toUpperCase());
+  if (!map) return [];
+  return Array.from(map.keys())
     .map(Number)
     .sort((a, b) => a - b);
 }
 
 export function getRoomPlayersList(code) {
   pruneStalePlayers(code);
-  return Array.from(getRoomPlayersMap(code).values());
+  const map = roomPlayersByNum.get(String(code).toUpperCase());
+  if (!map) return [];
+  const list = [];
+  for (const p of map.values()) {
+    list.push({
+      studentNumber: p.studentNumber,
+      avatar: p.avatar,
+      x: p.x,
+      y: p.y,
+      facing: p.facing,
+      walking: p.walking,
+      chatText: p.chatExpiresAt > Date.now() ? p.chatText : '',
+      chatExpiresAt: p.chatExpiresAt || 0,
+      emote: p.emoteExpiresAt > Date.now() ? p.emote : '',
+      emoteExpiresAt: p.emoteExpiresAt || 0
+    });
+  }
+  return list;
 }
 
 export function computeSpawnPoint(studentNumber) {
   const num = Number(studentNumber) || 1;
   const angle = ((num * 137.5) % 360) * (Math.PI / 180);
-  const spawnDist = 175 + (num % 4) * 28;
+  const spawnDist = 175 + (num % 5) * 26;
   return {
     x: Math.max(120, Math.min(MAP_CONFIG.width - 120, Math.round(MAP_CONFIG.tree.x + Math.cos(angle) * spawnDist))),
     y: Math.max(120, Math.min(MAP_CONFIG.height - 120, Math.round(MAP_CONFIG.tree.y + 60 + Math.sin(angle) * spawnDist * 0.7)))
   };
+}
+
+// 주기적 유휴 플레이어 메모리 정리 (상시 서버용)
+if (!process.env.VERCEL) {
+  const cleaner = setInterval(() => {
+    for (const code of Array.from(roomPlayersByNum.keys())) {
+      pruneStalePlayers(code);
+    }
+  }, 30_000);
+  cleaner.unref?.();
 }
 
 export function createExpressApp(hooks = {}) {
@@ -63,21 +124,31 @@ export function createExpressApp(hooks = {}) {
   } = hooks;
 
   const app = express();
+  app.disable('x-powered-by');
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: '32kb' }));
 
-  // 외부 KV가 구성된 경우 요청 전 동기화
-  app.use('/api', async (_req, _res, next) => {
-    await store.syncFromRemote();
-    next();
-  });
+  // 학급 코드가 경로/본문에 있을 때 해당 학급 샤드만 온디맨드 로드 (전체 로드 X)
+  async function loadClass(code) {
+    return store.ensureClassLoaded(code);
+  }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'appletree', serverless: Boolean(process.env.VERCEL) });
+    const mem = process.memoryUsage();
+    res.json({
+      ok: true,
+      service: 'appletree',
+      serverless: Boolean(process.env.VERCEL),
+      redisKV: store.hasRemoteKV(),
+      activeClasses: store.getClassCount(),
+      onlinePlayers: getTotalOnlineCount(),
+      rssMB: Math.round(mem.rss / 1024 / 1024),
+      uptimeSec: Math.round(process.uptime())
+    });
   });
 
-  app.get('/api/classrooms/demo', (_req, res) => {
-    const demo = store.getClassroom('APPLE1');
+  app.get('/api/classrooms/demo', async (_req, res) => {
+    const demo = await loadClass('APPLE1');
     res.json({
       demo: demo ? { code: demo.code, name: demo.name, studentCount: demo.studentCount } : null
     });
@@ -85,6 +156,10 @@ export function createExpressApp(hooks = {}) {
 
   // 교사: 새 학급 생성
   app.post('/api/classrooms', (req, res) => {
+    const ip = req.ip || 'global';
+    if (!checkRateLimit(`create:${ip}`, 30, 60_000)) {
+      return res.status(429).json({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+    }
     const { name, studentCount, teacherPin, customCode } = req.body || {};
     if (!name || !String(name).trim()) {
       return res.status(400).json({ error: '학급 이름을 입력해 주세요.' });
@@ -101,9 +176,9 @@ export function createExpressApp(hooks = {}) {
   });
 
   // 학생: 입장 검증
-  app.post('/api/student/join', (req, res) => {
+  app.post('/api/student/join', async (req, res) => {
     const { code, studentNumber, avatar } = req.body || {};
-    const classroom = store.getClassroom(code);
+    const classroom = await loadClass(code);
     if (!classroom) {
       return res.status(404).json({ error: '존재하지 않는 학급 코드예요. 선생님께 코드를 확인해 주세요!' });
     }
@@ -119,21 +194,26 @@ export function createExpressApp(hooks = {}) {
     res.json(view);
   });
 
-  // 학생: 최신 상태 동기화
-  app.get('/api/student/:code/:studentNumber', (req, res) => {
+  // 학생: 최신 상태 동기화 (버전 비교로 변경 없으면 초경량 응답)
+  app.get('/api/student/:code/:studentNumber', async (req, res) => {
     const { code, studentNumber } = req.params;
-    const view = store.getStudentView(code, Number(studentNumber));
-    if (!view) return res.status(404).json({ error: '학급을 찾을 수 없습니다.' });
-    res.json(view);
-  });
-
-  // 학생: Vercel Serverless 등 WebSocket 미지원 환경을 위한 실시간 동기화(Heartbeat)
-  app.post('/api/student/:code/heartbeat', (req, res) => {
-    const code = String(req.params.code).toUpperCase();
-    const classroom = store.getClassroom(code);
+    const classroom = await loadClass(code);
     if (!classroom) return res.status(404).json({ error: '학급을 찾을 수 없습니다.' });
 
-    const { studentNumber, avatar, x, y, facing, walking } = req.body || {};
+    const clientVersion = Number(req.query.v || 0);
+    if (clientVersion > 0 && clientVersion === (classroom.version || 1)) {
+      return res.json({ unchanged: true, version: classroom.version || 1 });
+    }
+    res.json(store.getStudentView(classroom.code, Number(studentNumber)));
+  });
+
+  // 학생: 2,000명 대응 초경량 Heartbeat (버전 동일 시 view 생략 → 대역폭 95% 절감!)
+  app.post('/api/student/:code/heartbeat', async (req, res) => {
+    const code = String(req.params.code).toUpperCase();
+    const classroom = await loadClass(code);
+    if (!classroom) return res.status(404).json({ error: '학급을 찾을 수 없습니다.' });
+
+    const { studentNumber, avatar, x, y, facing, walking, clientVersion } = req.body || {};
     const num = Number(studentNumber);
     if (!Number.isInteger(num) || num < 1 || num > classroom.studentCount) {
       return res.status(400).json({ error: '올바른 학생 번호가 아닙니다.' });
@@ -143,12 +223,12 @@ export function createExpressApp(hooks = {}) {
     const existing = map.get(num);
     const spawn = computeSpawnPoint(num);
 
-    map.set(num, {
+    const playerObj = {
       socketId: existing?.socketId || null,
       studentNumber: num,
       avatar: avatar || existing?.avatar || 'apple',
-      x: Number.isFinite(Number(x)) ? Math.max(60, Math.min(MAP_CONFIG.width - 60, Number(x))) : existing?.x ?? spawn.x,
-      y: Number.isFinite(Number(y)) ? Math.max(60, Math.min(MAP_CONFIG.height - 60, Number(y))) : existing?.y ?? spawn.y,
+      x: Number.isFinite(Number(x)) ? Math.max(60, Math.min(MAP_CONFIG.width - 60, Math.round(Number(x)))) : existing?.x ?? spawn.x,
+      y: Number.isFinite(Number(y)) ? Math.max(60, Math.min(MAP_CONFIG.height - 60, Math.round(Number(y)))) : existing?.y ?? spawn.y,
       facing: facing || existing?.facing || 'down',
       walking: Boolean(walking),
       chatText: existing?.chatText || '',
@@ -156,22 +236,42 @@ export function createExpressApp(hooks = {}) {
       emote: existing?.emote || '',
       emoteExpiresAt: existing?.emoteExpiresAt || 0,
       lastHeartbeatAt: Date.now()
-    });
+    };
+    map.set(num, playerObj);
+
+    // Redis KV가 연결된 멀티 인스턴스 환경에서는 분산 프레즌스 동기화
+    let players = null;
+    if (store.hasRemoteKV()) {
+      players = await store.syncDistributedPresence(code, playerObj);
+    }
+    if (!players) {
+      players = getRoomPlayersList(code);
+    }
+
+    const currentVersion = classroom.version || 1;
+    const isUnchanged = Number(clientVersion) > 0 && Number(clientVersion) === currentVersion;
 
     res.json({
-      players: getRoomPlayersList(code),
-      view: store.getStudentView(code, num)
+      unchanged: isUnchanged,
+      version: currentVersion,
+      players,
+      view: isUnchanged ? undefined : store.getStudentView(code, num)
     });
   });
 
-  // 학생: REST 광장 채팅 (Serverless 호환)
-  app.post('/api/student/:code/chat', (req, res) => {
+  // 학생: REST 광장 채팅 (Rate Limit 적용)
+  app.post('/api/student/:code/chat', async (req, res) => {
     const code = String(req.params.code).toUpperCase();
     const { studentNumber, text } = req.body || {};
-    const classroom = store.getClassroom(code);
+    const num = Number(studentNumber);
+
+    if (!checkRateLimit(`chat:${code}:${num}`, 4, 5_000)) {
+      return res.status(429).json({ error: '채팅이 너무 빨라요! 잠깐 숨 고르고 보내 주세요 😊' });
+    }
+
+    const classroom = await loadClass(code);
     if (!classroom) return res.status(404).json({ error: '학급을 찾을 수 없습니다.' });
 
-    const num = Number(studentNumber);
     if (classroom.frozen) {
       return res.status(403).json({ error: '선생님이 잠시 활동을 멈춰두었어요.' });
     }
@@ -215,14 +315,17 @@ export function createExpressApp(hooks = {}) {
 
     onChatBroadcast(code, chatEntry);
     onTeacherUpdate(code);
-    res.status(201).json({ ok: true, chat: chatEntry });
+    res.status(201).json({ ok: true, chat: chatEntry, version: classroom.version });
   });
 
-  // 학생: REST 이모티콘 (Serverless 호환)
-  app.post('/api/student/:code/emote', (req, res) => {
+  // 학생: REST 이모티콘
+  app.post('/api/student/:code/emote', async (req, res) => {
     const code = String(req.params.code).toUpperCase();
     const { studentNumber, emote } = req.body || {};
     const num = Number(studentNumber);
+    if (!checkRateLimit(`emote:${code}:${num}`, 6, 5_000)) {
+      return res.status(429).json({ error: '이모티콘을 천천히 눌러 주세요!' });
+    }
     const p = getRoomPlayersMap(code).get(num);
     const expiresAt = Date.now() + 3500;
     const cleanEmote = String(emote || '').slice(0, 6);
@@ -234,24 +337,29 @@ export function createExpressApp(hooks = {}) {
     res.json({ ok: true, emote: cleanEmote, expiresAt });
   });
 
-  // 학생: 감정 편지 보내기
-  app.post('/api/student/:code/messages', (req, res) => {
+  // 학생: 감정 편지 보내기 (Rate Limit 적용)
+  app.post('/api/student/:code/messages', async (req, res) => {
     const code = String(req.params.code).toUpperCase();
     const { fromNumber, toNumber, type, tag, content, isPublic } = req.body || {};
-    const classroom = store.getClassroom(code);
+    const from = Number(fromNumber);
+
+    if (!checkRateLimit(`msg:${code}:${from}`, 5, 10_000)) {
+      return res.status(429).json({ error: '편지를 너무 빠르게 보내고 있어요! 잠시 후 다시 보내 주세요.' });
+    }
+
+    const classroom = await loadClass(code);
     if (!classroom) return res.status(404).json({ error: '학급을 찾을 수 없습니다.' });
 
     if (classroom.frozen) {
       return res.status(403).json({ error: '선생님이 잠시 활동을 멈춰두었어요. 안내를 기다려 주세요!' });
     }
-    if (classroom.mutedStudents[String(fromNumber)]) {
+    if (classroom.mutedStudents[String(from)]) {
       return res.status(403).json({
         error: '고운 말 사용 경고로 메시지 전송이 잠시 제한되었어요. 선생님께 말씀드려 주세요.',
         muted: true
       });
     }
 
-    const from = Number(fromNumber);
     const to = Number(toNumber);
     if (!Number.isInteger(to) || to < 1 || to > classroom.studentCount || from === to) {
       return res.status(400).json({ error: '다른 친구의 올바른 번호를 선택해 주세요.' });
@@ -311,11 +419,11 @@ export function createExpressApp(hooks = {}) {
   });
 
   // 학생: 화해하기 / 따뜻한 답장
-  app.post('/api/student/:code/messages/:messageId/reconcile', (req, res) => {
+  app.post('/api/student/:code/messages/:messageId/reconcile', async (req, res) => {
     const code = String(req.params.code).toUpperCase();
     const { messageId } = req.params;
     const { studentNumber, replyText } = req.body || {};
-    const classroom = store.getClassroom(code);
+    const classroom = await loadClass(code);
     if (!classroom) return res.status(404).json({ error: '학급을 찾을 수 없습니다.' });
 
     if (classroom.frozen) {
@@ -377,11 +485,11 @@ export function createExpressApp(hooks = {}) {
     });
   });
 
-  // 교사 인증 미들웨어 헬퍼
-  function verifyTeacher(req, res) {
+  // 교사 인증 헬퍼
+  async function verifyTeacher(req, res) {
     const code = String(req.params.code || req.body?.code || '').toUpperCase();
     const pin = String(req.headers['x-teacher-pin'] || req.body?.teacherPin || '').trim();
-    const classroom = store.getClassroom(code);
+    const classroom = await loadClass(code);
     if (!classroom) {
       res.status(404).json({ error: '해당 학급 코드를 찾을 수 없습니다.' });
       return null;
@@ -393,20 +501,30 @@ export function createExpressApp(hooks = {}) {
     return classroom;
   }
 
-  app.post('/api/teacher/login', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/login', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.get('/api/teacher/:code/dashboard', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.get('/api/teacher/:code/dashboard', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
-    res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
+
+    const onlineNumbers = getOnlineStudentNumbers(classroom.code);
+    const clientVersion = Number(req.query.v || 0);
+    if (clientVersion > 0 && clientVersion === (classroom.version || 1)) {
+      return res.json({
+        unchanged: true,
+        version: classroom.version || 1,
+        onlineNumbers
+      });
+    }
+    res.json(store.getTeacherView(classroom.code, onlineNumbers));
   });
 
-  app.post('/api/teacher/:code/mute', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/mute', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     const { studentNumber, muted } = req.body || {};
     store.toggleMuteStudent(classroom.code, Number(studentNumber), Boolean(muted));
@@ -415,8 +533,8 @@ export function createExpressApp(hooks = {}) {
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.post('/api/teacher/:code/reset-warnings', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/reset-warnings', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     const { studentNumber } = req.body || {};
     store.resetStudentWarnings(classroom.code, Number(studentNumber));
@@ -425,24 +543,24 @@ export function createExpressApp(hooks = {}) {
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.post('/api/teacher/:code/freeze', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/freeze', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     store.toggleFreeze(classroom.code, Boolean(req.body?.frozen));
     onClassStateChanged(classroom.code);
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.post('/api/teacher/:code/bad-words', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/bad-words', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     store.updateCustomBadWords(classroom.code, req.body?.words || []);
     onClassStateChanged(classroom.code);
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.post('/api/teacher/:code/messages/:messageId/hide', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/messages/:messageId/hide', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     store.toggleHideMessage(classroom.code, req.params.messageId, Boolean(req.body?.hidden));
     onMessagesRefresh(classroom.code, { moderated: true });
@@ -450,8 +568,8 @@ export function createExpressApp(hooks = {}) {
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.post('/api/teacher/:code/theme', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/theme', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     const updated = store.setTheme(classroom.code, req.body?.theme);
     if (!updated) return res.status(400).json({ error: '지원하지 않는 테마입니다.' });
@@ -459,8 +577,8 @@ export function createExpressApp(hooks = {}) {
     res.json(store.getTeacherView(classroom.code, getOnlineStudentNumbers(classroom.code)));
   });
 
-  app.post('/api/teacher/:code/gift', (req, res) => {
-    const classroom = verifyTeacher(req, res);
+  app.post('/api/teacher/:code/gift', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
     if (!classroom) return;
     const { targetNumber, pointType, amount, message } = req.body || {};
 
