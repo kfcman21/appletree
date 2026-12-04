@@ -677,6 +677,7 @@ export default function StudentWorld({ session, onExit }) {
             <AppleTreeMap3D
               myNumber={studentNumber}
               myAvatar={avatar}
+              mySentCount={me.sentCount || 0}
               themeId={view?.theme || 'spring'}
               players={players}
               classPoints={classPoints}
@@ -693,6 +694,7 @@ export default function StudentWorld({ session, onExit }) {
             <AppleTreeMap
               myNumber={studentNumber}
               myAvatar={avatar}
+              mySentCount={me.sentCount || 0}
               themeId={view?.theme || 'spring'}
               players={players}
               classPoints={classPoints}

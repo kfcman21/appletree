@@ -71,13 +71,17 @@ export function getOnlineStudentNumbers(code) {
 
 export function getRoomPlayersList(code) {
   pruneStalePlayers(code);
-  const map = roomPlayersByNum.get(String(code).toUpperCase());
+  const upper = String(code).toUpperCase();
+  const map = roomPlayersByNum.get(upper);
   if (!map) return [];
+  const classroom = store.getClassroom(upper);
   const list = [];
   for (const p of map.values()) {
+    const sentCount = classroom?.students?.[String(p.studentNumber)]?.sentCount || 0;
     list.push({
       studentNumber: p.studentNumber,
       avatar: p.avatar,
+      sentCount,
       x: p.x,
       y: p.y,
       facing: p.facing,
@@ -336,7 +340,13 @@ export function createExpressApp(hooks = {}) {
     // Redis KV가 연결된 멀티 인스턴스 환경에서는 분산 프레즌스 동기화
     let players = null;
     if (store.hasRemoteKV()) {
-      players = await store.syncDistributedPresence(code, playerObj);
+      const distributed = await store.syncDistributedPresence(code, playerObj);
+      if (Array.isArray(distributed)) {
+        players = distributed.map((p) => ({
+          ...p,
+          sentCount: classroom.students?.[String(p.studentNumber)]?.sentCount || p.sentCount || 0
+        }));
+      }
     }
     if (!players) {
       players = getRoomPlayersList(code);

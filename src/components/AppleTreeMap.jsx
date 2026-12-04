@@ -205,8 +205,9 @@ function drawCharacter(ctx, player, isMe, now) {
     ctx.stroke();
   }
 
-  // 번호 이름표 배지
-  const label = isMe ? `${player.studentNumber}번 (나)` : `${player.studentNumber}번`;
+  // 번호 이름표 + 보낸 횟수 배지
+  const sentCnt = Number(player.sentCount || 0);
+  const label = isMe ? `${player.studentNumber}번 (나) · 💌${sentCnt}` : `${player.studentNumber}번 · 💌${sentCnt}`;
   ctx.font = '700 12px "Noto Sans KR", sans-serif';
   const textWidth = ctx.measureText(label).width;
   const badgeW = textWidth + 14;
@@ -550,6 +551,7 @@ function drawLandmarks(ctx, theme, now) {
 export default function AppleTreeMap({
   myNumber,
   myAvatar,
+  mySentCount = 0,
   themeId = 'spring',
   players,
   classPoints,
@@ -570,6 +572,7 @@ export default function AppleTreeMap({
   const playersRef = useRef(players);
   const fruitsRef = useRef(publicFruits);
   const pointsRef = useRef(classPoints);
+  const mySentCountRef = useRef(mySentCount);
   const themeRef = useRef(MAP_THEMES[themeId] || MAP_THEMES.spring);
   const particlesRef = useRef([]);
   const [nearbyPrompt, setNearbyPrompt] = useState(null);
@@ -577,6 +580,7 @@ export default function AppleTreeMap({
   playersRef.current = players;
   fruitsRef.current = publicFruits;
   pointsRef.current = classPoints;
+  mySentCountRef.current = mySentCount;
   themeRef.current = MAP_THEMES[themeId] || MAP_THEMES.spring;
 
   // 초기 내 위치 동기화 (서버 스폰 위치 반영)
@@ -891,7 +895,15 @@ export default function AppleTreeMap({
           sortY: isMe ? pos.y : p.y,
           isMe,
           data: isMe
-            ? { ...p, avatar: myAvatar || p.avatar, x: pos.x, y: pos.y, facing: pos.facing, walking: pos.walking }
+            ? {
+                ...p,
+                avatar: myAvatar || p.avatar,
+                sentCount: Math.max(mySentCountRef.current || 0, p.sentCount || 0),
+                x: pos.x,
+                y: pos.y,
+                facing: pos.facing,
+                walking: pos.walking
+              }
             : p
         };
       });
@@ -904,6 +916,7 @@ export default function AppleTreeMap({
           data: {
             studentNumber: myNumber,
             avatar: myAvatar || 'apple',
+            sentCount: mySentCountRef.current || 0,
             x: pos.x,
             y: pos.y,
             facing: pos.facing,

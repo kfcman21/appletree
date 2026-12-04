@@ -2326,6 +2326,30 @@ button {
   color: #ffffff;
 }
 
+.label-3d-badge-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.label-3d-sent {
+  background: rgba(255, 255, 255, 0.94);
+  color: #495057;
+  border: 1.5px solid #ced4da;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.12);
+  white-space: nowrap;
+}
+
+.label-3d-sent.active {
+  background: #fff3bf;
+  border-color: #fab005;
+  color: #9c4221;
+}
+
 .label-3d-chat {
   background: rgba(255, 255, 255, 0.96);
   border: 2px solid #ff8787;

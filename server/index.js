@@ -71,7 +71,9 @@ const app = createExpressApp({
     io?.to(`class:${String(code).toUpperCase()}`).emit('map:effect', payload);
   },
   onMessagesRefresh: (code, payload) => {
-    io?.to(`class:${String(code).toUpperCase()}`).emit('messages:refresh', payload);
+    const upper = String(code).toUpperCase();
+    io?.to(`class:${upper}`).emit('messages:refresh', payload);
+    io?.to(`class:${upper}`).emit('players:update', getRoomPlayersList(upper));
   },
   onTeacherWarning: (code, warning) => {
     io?.to(`teacher:${String(code).toUpperCase()}`).emit('teacher:warning-alert', warning);

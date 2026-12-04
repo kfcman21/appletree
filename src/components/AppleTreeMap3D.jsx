@@ -464,6 +464,7 @@ function create3DLandmarks(theme) {
 export default function AppleTreeMap3D({
   myNumber,
   myAvatar,
+  mySentCount = 0,
   themeId = 'spring',
   players,
   classPoints,
@@ -483,6 +484,7 @@ export default function AppleTreeMap3D({
   const lastEmitRef = useRef(0);
   const playersRef = useRef(players);
   const myAvatarRef = useRef(myAvatar);
+  const mySentCountRef = useRef(mySentCount);
   const camAngleRef = useRef(0);
   const camZoomRef = useRef(1);
   const dragRef = useRef({ dragging: false, lastX: 0 });
@@ -496,6 +498,7 @@ export default function AppleTreeMap3D({
 
   playersRef.current = players;
   myAvatarRef.current = myAvatar;
+  mySentCountRef.current = mySentCount;
 
   // 서버 스폰 초기 동기화
   useEffect(() => {
@@ -977,6 +980,7 @@ export default function AppleTreeMap3D({
           candidates.push({
             num,
             isMe,
+            sentCount: isMe ? Math.max(mySentCountRef.current || 0, p.sentCount || 0) : (p.sentCount || 0),
             distSq: isMe ? -1 : distSq,
             x: sx,
             y: sy,
@@ -1286,8 +1290,13 @@ export default function AppleTreeMap3D({
           >
             {lb.emote && <div className="label-3d-emote">{lb.emote}</div>}
             {lb.chat && <div className="label-3d-chat">{lb.chat}</div>}
-            <div className={`label-3d-badge ${lb.isMe ? 'me' : ''}`}>
-              {lb.isMe ? `${lb.num}번 (나)` : `${lb.num}번`}
+            <div className="label-3d-badge-row">
+              <div className={`label-3d-badge ${lb.isMe ? 'me' : ''}`}>
+                {lb.isMe ? `${lb.num}번 (나)` : `${lb.num}번`}
+              </div>
+              <div className={`label-3d-sent ${lb.sentCount > 0 ? 'active' : ''}`} title="보낸 마음 횟수">
+                💌 {lb.sentCount}
+              </div>
             </div>
           </div>
         ))}
