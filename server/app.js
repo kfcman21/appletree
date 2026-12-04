@@ -312,17 +312,19 @@ export function createExpressApp(hooks = {}) {
     res.json(store.getTeacherView(classroom.code, []));
   });
 
-  // 교사: 내가 만든 학급 삭제
+  // 교사: 내가 만든 학급 삭제 (Redis에서 대상 학급 먼저 로드 후 안전 삭제)
   app.delete('/api/teacher/:code', async (req, res) => {
-    await store.ensureTeachersLoaded();
+    await store.ensureTeachersLoaded(true);
     const token = String(req.headers['x-teacher-token'] || '').trim();
     const username = verifyTeacherToken(token);
     if (!username) return res.status(401).json({ error: '교사 로그인이 필요합니다.' });
+    await store.ensureClassLoaded(req.params.code, true);
     const ok = store.deleteClassroom(req.params.code, username);
     if (!ok) return res.status(403).json({ error: '삭제할 수 없거나 권한이 없는 학급입니다.' });
+    await store.flushPendingWrites();
     const classes = await store.getTeacherClassSummaries(
       username,
-      (c) => getOnlineStudentNumbers(c).length
+      async (c) => (await getOnlineStudentNumbersAsync(c)).length
     );
     res.json({ ok: true, classes });
   });
