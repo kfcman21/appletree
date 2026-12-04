@@ -906,20 +906,43 @@ class ShardedStore {
       .filter((g) => g.targetNumber === 'all' || Number(g.targetNumber) === num)
       .slice(0, 40);
 
-    // 우측 실시간 현황용: 보낸 사람 번호 + 보낸 항목(감정 유형 & 마음 스티커) 피드 (비공개 본문은 보호!)
+    // 우측 실시간 현황용: 보낸 사람 번호 + 보낸 항목/내용 + 답장 현황 (타인의 1:1 비밀 편지 본문은 보호!)
     const sentActivities = classroom.messages
       .filter((m) => !m.hiddenByTeacher)
-      .slice(0, 50)
-      .map((m) => ({
-        id: m.id,
-        fromNumber: m.fromNumber,
-        toNumber: m.isPublic ? m.toNumber : null,
-        type: m.type,
-        tag: m.tag,
-        isPublic: Boolean(m.isPublic),
-        status: m.status,
-        createdAt: m.createdAt
-      }));
+      .slice(0, 60)
+      .map((m) => {
+        const canReadBody =
+          Boolean(m.isPublic) || Number(m.fromNumber) === num || Number(m.toNumber) === num;
+        return {
+          id: m.id,
+          fromNumber: m.fromNumber,
+          toNumber: canReadBody ? m.toNumber : null,
+          type: m.type,
+          tag: m.tag,
+          content: canReadBody ? m.content : '',
+          replyText: canReadBody && m.replyText ? m.replyText : '',
+          isPublic: Boolean(m.isPublic),
+          isMine: Number(m.fromNumber) === num,
+          isToMe: Number(m.toNumber) === num,
+          status: m.status,
+          createdAt: m.createdAt,
+          reconciledAt: m.reconciledAt || null
+        };
+      });
+
+    // 아직 한 번도 마음을 보내지 않은 학생 번호 리스트 (1~studentCount)
+    const unsentNumbers = [];
+    for (let n = 1; n <= classroom.studentCount; n++) {
+      const rec = classroom.students[String(n)];
+      if (!rec || (rec.sentCount || 0) === 0) {
+        unsentNumbers.push(n);
+      }
+    }
+
+    // 전체 화해/답장 완료 건수 통계
+    const repliedTotalCount = classroom.messages.filter(
+      (m) => !m.hiddenByTeacher && m.status === 'reconciled'
+    ).length;
 
     return {
       code: classroom.code,
@@ -937,6 +960,8 @@ class ShardedStore {
       outbox,
       teacherGifts: myTeacherGifts,
       sentActivities,
+      unsentNumbers,
+      repliedTotalCount,
       recentChats: classroom.chatLogs.slice(0, 30).reverse()
     };
   }

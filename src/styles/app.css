@@ -2793,6 +2793,217 @@ button {
   box-shadow: 0 8px 18px rgba(43, 138, 62, 0.24);
 }
 
+/* ================= RIGHT LIVE STUDENT DASHBOARD ================= */
+.plaza-sidebar.dashboard-sidebar {
+  width: 340px;
+}
+
+.side-kpi-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e9ecef;
+}
+
+.side-kpi-btn {
+  border: 1.5px solid #e2e8f0;
+  background: #ffffff;
+  border-radius: 11px;
+  padding: 7px 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  transition: all 0.14s ease;
+}
+
+.side-kpi-btn span {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.side-kpi-btn strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: #1e293b;
+}
+
+.side-kpi-btn.active {
+  border-color: #40c057;
+  background: #ebfbee;
+  box-shadow: 0 3px 10px rgba(64, 192, 87, 0.16);
+}
+
+.side-kpi-btn.active span,
+.side-kpi-btn.active strong {
+  color: #2b8a3e;
+}
+
+.sidebar-section.compact-online {
+  padding: 8px 10px;
+}
+
+.online-roster-chips.compact {
+  max-height: 74px;
+}
+
+.activity-body-text {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #2b2d42;
+  word-break: break-word;
+}
+
+.activity-body-secret {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.activity-inline-reply {
+  margin-top: 6px;
+  background: #ebfbee;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #2b8a3e;
+  line-height: 1.4;
+}
+
+.unsent-self-cta {
+  border: 1.5px dashed #ff8787;
+  background: #fff5f5;
+  color: #c92a2a;
+  border-radius: 11px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.unsent-grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  align-content: start;
+}
+
+.unsent-num-card {
+  position: relative;
+  border: 1.5px solid #e9ecef;
+  background: #fcfdf9;
+  border-radius: 11px;
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.unsent-num-card:hover {
+  border-color: #fab005;
+  background: #fff9db;
+}
+
+.unsent-num-card.online {
+  border-color: #8ce99a;
+  background: #f4fce3;
+}
+
+.unsent-num-card.mine {
+  border-color: #ffa8a8;
+  background: #fff5f5;
+}
+
+.unsent-num-card strong {
+  font-size: 13px;
+}
+
+.unsent-num-card small {
+  font-size: 10.5px;
+  color: #64748b;
+  font-weight: 700;
+}
+
+.unsent-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #ced4da;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.unsent-num-card.online .unsent-status-dot {
+  background: #40c057;
+}
+
+.reply-dash-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.rds-card {
+  border-radius: 10px;
+  padding: 7px 6px;
+  text-align: center;
+}
+
+.rds-card span {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #495057;
+}
+
+.rds-card strong {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.rds-card.good { background: #ebfbee; color: #2b8a3e; }
+.rds-card.wait { background: #fff4e6; color: #d9480f; }
+.rds-card.total { background: #edf2ff; color: #364fc7; }
+
+.reply-pending-banner {
+  background: #fff4e6;
+  border: 1px solid #ffc078;
+  color: #9c4221;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reply-arrived-card {
+  border-left-color: #40c057;
+  background: #f4fce3;
+}
+
+.reply-empty-mini {
+  background: #f8f9fa;
+  border-radius: 10px;
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
 /* ================= RESPONSIVE ================= */
 @media (max-width: 980px) {
   .landing-grid {

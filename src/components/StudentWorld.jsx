@@ -51,9 +51,10 @@ export default function StudentWorld({ session, onExit }) {
   const [composePublic, setComposePublic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  // 편지함 탭 & 답장
+  // 편지함 탭 & 답장 & 우측 실시간 대시보드 탭
   const [mailTab, setMailTab] = useState('inbox');
   const [replyDrafts, setReplyDrafts] = useState({});
+  const [sidebarTab, setSidebarTab] = useState('sent'); // 'sent' | 'unsent' | 'replies'
 
   // 비속어 경고 팝업 & 선생님 선물 팝업 & 3D 뷰 / Tripo3D GLB 커스텀 모델
   const [warningPopup, setWarningPopup] = useState(null);
@@ -460,6 +461,30 @@ export default function StudentWorld({ session, onExit }) {
 
   const onlineSet = useMemo(() => new Set(players.map((p) => Number(p.studentNumber))), [players]);
 
+  const sentActivities = view?.sentActivities || [];
+  const unsentNumbers = useMemo(() => {
+    const raw = Array.isArray(view?.unsentNumbers) ? view.unsentNumbers : [];
+    // 현재 접속 중인데 아직 안 보낸 학생을 위쪽으로 정렬
+    return [...raw].sort((a, b) => {
+      const aOn = onlineSet.has(a) ? 0 : 1;
+      const bOn = onlineSet.has(b) ? 0 : 1;
+      return aOn !== bOn ? aOn - bOn : a - b;
+    });
+  }, [view?.unsentNumbers, onlineSet]);
+
+  const myRepliedOutbox = useMemo(
+    () => (view?.outbox || []).filter((m) => m.status === 'reconciled'),
+    [view?.outbox]
+  );
+  const myPendingInbox = useMemo(
+    () => (view?.inbox || []).filter((m) => m.status !== 'reconciled'),
+    [view?.inbox]
+  );
+  const allRepliedActivities = useMemo(
+    () => sentActivities.filter((a) => a.status === 'reconciled'),
+    [sentActivities]
+  );
+
   const handleDownloadMyCard = () => {
     downloadStudentCardPng({
       className: view?.name || 'AppleTree',
@@ -635,14 +660,43 @@ export default function StudentWorld({ session, onExit }) {
           </div>
         </div>
 
-        {/* 우측: 실시간 접속 학생 번호 & 보낸 사람 항목 현황 (실시간 자유 채팅 제거) */}
-        <aside className="plaza-sidebar">
+        {/* 우측: 실시간 보낸 내용 · 안 보낸 사람 리스트 · 답장 온 현황 대시보드 */}
+        <aside className="plaza-sidebar dashboard-sidebar">
           <div className="sidebar-header">
             <Users size={17} />
-            <strong>실시간 광장 현황</strong>
-            <span className="online-pill">접속 {players.length}명</span>
+            <strong>실시간 활동 대시보드</strong>
+            <span className="online-pill">🟢 접속 {players.length}명</span>
           </div>
 
+          {/* 3칸 미니 KPI + 탭 전환 */}
+          <div className="side-kpi-tabs">
+            <button
+              type="button"
+              className={`side-kpi-btn ${sidebarTab === 'sent' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('sent')}
+            >
+              <span>💌 보낸 내용</span>
+              <strong>{sentActivities.length}건</strong>
+            </button>
+            <button
+              type="button"
+              className={`side-kpi-btn ${sidebarTab === 'unsent' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('unsent')}
+            >
+              <span>⏳ 안 보낸 사람</span>
+              <strong>{unsentNumbers.length}명</strong>
+            </button>
+            <button
+              type="button"
+              className={`side-kpi-btn ${sidebarTab === 'replies' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('replies')}
+            >
+              <span>💬 답장 현황</span>
+              <strong>{myRepliedOutbox.length}/{allRepliedActivities.length}</strong>
+            </button>
+          </div>
+
+          {/* 이모티콘 리액션 바 */}
           <div className="emote-strip" title="맵 위 이모티콘 표현">
             {QUICK_EMOTES.map((em) => (
               <button
@@ -656,13 +710,13 @@ export default function StudentWorld({ session, onExit }) {
             ))}
           </div>
 
-          {/* 1. 들어온 학생 번호 실시간 확인 */}
-          <div className="sidebar-section">
+          {/* 들어온 학생 번호 실시간 컴팩트 바 */}
+          <div className="sidebar-section compact-online">
             <div className="sidebar-subhead">
-              <span>🟢 들어온 학생 번호</span>
-              <small>클릭해 마음 전하기</small>
+              <span>🟢 들어온 학생 번호 ({players.length}명)</span>
+              <small>클릭해 보내기</small>
             </div>
-            <div className="online-roster-chips">
+            <div className="online-roster-chips compact">
               {[...players]
                 .sort((a, b) => Number(a.studentNumber) - Number(b.studentNumber))
                 .map((p) => {
@@ -688,44 +742,181 @@ export default function StudentWorld({ session, onExit }) {
             </div>
           </div>
 
-          {/* 2. 보낸 사람 항목 실시간 피드 */}
-          <div className="sidebar-section feed-grow">
-            <div className="sidebar-subhead">
-              <span>💌 보낸 사람 · 항목 현황</span>
-              <small>{(view?.sentActivities || []).length}건</small>
-            </div>
-            <div className="activity-feed">
-              {(view?.sentActivities || []).length === 0 ? (
-                <div className="empty-chat">
-                  아직 보낸 마음이 없어요.<br />친구에게 첫 마음을 전해 보아요 🌱
-                </div>
-              ) : (
-                (view?.sentActivities || []).map((act) => {
-                  const typeCfg = EMOTION_TEMPLATES[act.type];
-                  return (
-                    <div
-                      key={act.id}
-                      className={`activity-row type-${act.type} ${Number(act.fromNumber) === Number(studentNumber) ? 'mine' : ''}`}
-                    >
-                      <div className="activity-row-top">
-                        <span className="chat-num">{act.fromNumber}번</span>
-                        <span className={`activity-type-badge type-${act.type}`}>
-                          {typeCfg?.label || act.type}
-                        </span>
-                        {act.status === 'reconciled' && (
-                          <span className="activity-reconciled">🤝</span>
+          {/* 탭 1: 실시간 보낸 내용 */}
+          {sidebarTab === 'sent' && (
+            <div className="sidebar-section feed-grow">
+              <div className="sidebar-subhead">
+                <span>💌 실시간 보낸 내용</span>
+                <small>최신순 {sentActivities.length}건</small>
+              </div>
+              <div className="activity-feed">
+                {sentActivities.length === 0 ? (
+                  <div className="empty-chat">
+                    아직 보낸 마음이 없어요.<br />친구에게 첫 마음을 전해 보아요 🌱
+                  </div>
+                ) : (
+                  sentActivities.map((act) => {
+                    const typeCfg = EMOTION_TEMPLATES[act.type];
+                    return (
+                      <div
+                        key={act.id}
+                        className={`activity-row type-${act.type} ${act.isMine ? 'mine' : ''}`}
+                      >
+                        <div className="activity-row-top">
+                          <span className="chat-num">
+                            {act.fromNumber}번{act.toNumber ? ` → ${act.toNumber}번` : ''}
+                          </span>
+                          <span className={`activity-type-badge type-${act.type}`}>
+                            {typeCfg?.label || act.type}
+                          </span>
+                          {act.status === 'reconciled' && (
+                            <span className="activity-reconciled" title="답장/화해 완료">🤝</span>
+                          )}
+                        </div>
+                        {act.tag && <div className="activity-item-tag">#{act.tag}</div>}
+                        {act.content ? (
+                          <p className="activity-body-text">{act.content}</p>
+                        ) : (
+                          <p className="activity-body-secret">🔒 1:1 비공개 마음 전달됨</p>
+                        )}
+                        {act.replyText && (
+                          <div className="activity-inline-reply">💬 답장: {act.replyText}</div>
                         )}
                       </div>
-                      <div className="activity-item-tag">
-                        {act.tag ? `#${act.tag}` : '따뜻한 마음 전달'}
-                        {act.toNumber ? ` (${act.toNumber}번에게)` : ''}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })
+                )}
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* 탭 2: 안 보낸 사람 리스트 */}
+          {sidebarTab === 'unsent' && (
+            <div className="sidebar-section feed-grow">
+              <div className="sidebar-subhead">
+                <span>⏳ 아직 안 보낸 사람 ({unsentNumbers.length}명)</span>
+                <small>참여 {Math.max(0, (view?.studentCount || 0) - unsentNumbers.length)}/{view?.studentCount || 0}명</small>
+              </div>
+
+              {unsentNumbers.includes(Number(studentNumber)) && (
+                <button
+                  type="button"
+                  className="unsent-self-cta"
+                  onClick={() => openComposeFor(null, 'thanks')}
+                >
+                  🌱 나도 아직 안 보냈어요! 첫 마음 보내기
+                </button>
+              )}
+
+              <div className="unsent-grid">
+                {unsentNumbers.length === 0 ? (
+                  <div className="empty-chat" style={{ gridColumn: '1 / -1' }}>
+                    🎉 우리 반 모두가 마음을 보냈어요! 최고예요!
+                  </div>
+                ) : (
+                  unsentNumbers.map((num) => {
+                    const isOnline = onlineSet.has(num);
+                    const isMe = num === Number(studentNumber);
+                    return (
+                      <button
+                        key={num}
+                        type="button"
+                        className={`unsent-num-card ${isOnline ? 'online' : ''} ${isMe ? 'mine' : ''}`}
+                        onClick={() => (isMe ? openComposeFor(null, 'thanks') : openComposeFor(num, 'thanks'))}
+                        title={isMe ? '친구에게 첫 마음 보내기' : `${num}번 친구에게 마음 보내 응원하기`}
+                      >
+                        <span className="unsent-status-dot" />
+                        <strong>{num}번{isMe ? '(나)' : ''}</strong>
+                        <small>{isOnline ? '접속 중' : '미전송'}</small>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 탭 3: 답장 온 현황 대시보드 */}
+          {sidebarTab === 'replies' && (
+            <div className="sidebar-section feed-grow">
+              <div className="reply-dash-summary">
+                <div className="rds-card good">
+                  <span>내 편지 답장 옴</span>
+                  <strong>{myRepliedOutbox.length}건</strong>
+                </div>
+                <div className="rds-card wait">
+                  <span>내가 답장할 편지</span>
+                  <strong>{myPendingInbox.length}건</strong>
+                </div>
+                <div className="rds-card total">
+                  <span>우리 반 화해·답장</span>
+                  <strong>{allRepliedActivities.length}건</strong>
+                </div>
+              </div>
+
+              <div className="activity-feed">
+                {myPendingInbox.length > 0 && (
+                  <div className="reply-pending-banner">
+                    <span>💌 아직 답장하지 않은 받은 편지가 {myPendingInbox.length}건 있어요!</span>
+                    <button
+                      type="button"
+                      className="mini-pill-btn"
+                      onClick={() => {
+                        setMailTab('inbox');
+                        setActiveModal('inbox');
+                      }}
+                    >
+                      답장하기
+                    </button>
+                  </div>
+                )}
+
+                <div className="sidebar-subhead" style={{ marginTop: 4 }}>
+                  <span>📬 나에게 답장 온 현황 ({myRepliedOutbox.length})</span>
+                </div>
+                {myRepliedOutbox.length === 0 ? (
+                  <div className="reply-empty-mini">
+                    아직 내가 보낸 편지에 도착한 답장이 없어요.
+                  </div>
+                ) : (
+                  myRepliedOutbox.map((m) => (
+                    <div key={m.id} className="activity-row reply-arrived-card">
+                      <div className="activity-row-top">
+                        <span className="chat-num">{m.toNumber}번 친구 답장</span>
+                        <span className="activity-reconciled">🤝 완료</span>
+                      </div>
+                      <div className="activity-item-tag">내가 보낸 항목: #{m.tag || '마음'}</div>
+                      <div className="activity-inline-reply">💬 “{m.replyText}”</div>
+                    </div>
+                  ))
+                )}
+
+                <div className="sidebar-subhead" style={{ marginTop: 8 }}>
+                  <span>🌳 우리 반 전체 답장·화해 완료 ({allRepliedActivities.length})</span>
+                </div>
+                {allRepliedActivities.length === 0 ? (
+                  <div className="reply-empty-mini">
+                    아직 화해·답장이 완료된 편지가 없어요.
+                  </div>
+                ) : (
+                  allRepliedActivities.map((act) => (
+                    <div key={act.id} className={`activity-row type-${act.type}`}>
+                      <div className="activity-row-top">
+                        <span className="chat-num">
+                          {act.fromNumber}번{act.toNumber ? ` ↔ ${act.toNumber}번` : ''}
+                        </span>
+                        <span className="activity-reconciled">🤝 완료</span>
+                      </div>
+                      <div className="activity-item-tag">#{act.tag || '마음 나누기'}</div>
+                      {act.replyText && (
+                        <div className="activity-inline-reply">💬 {act.replyText}</div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </aside>
       </div>
 
