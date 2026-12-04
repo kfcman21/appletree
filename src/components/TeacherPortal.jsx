@@ -68,6 +68,15 @@ export default function TeacherPortal({ account, initialClasses, onOpenDashboard
     }
   };
 
+  const openCreateModal = () => {
+    setError('');
+    setNewName('');
+    setNewCount('25');
+    setNewPin('1234');
+    setNewTheme('spring');
+    setShowCreate(true);
+  };
+
   const handleCreate = async (e) => {
     e.preventDefault();
     setError('');
@@ -90,7 +99,14 @@ export default function TeacherPortal({ account, initialClasses, onOpenDashboard
       if (!res.ok) throw new Error(data.error || '학급 생성에 실패했습니다.');
       setShowCreate(false);
       setNewName('');
-      await refreshList();
+      setNewCount('25');
+      setNewPin('1234');
+      setNewTheme('spring');
+      if (Array.isArray(data.classes)) {
+        setClasses(data.classes);
+      } else {
+        await refreshList();
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -135,7 +151,7 @@ export default function TeacherPortal({ account, initialClasses, onOpenDashboard
           <button className="secondary-btn small" onClick={refreshList} disabled={loading}>
             <RefreshCw size={15} /> 새로고침
           </button>
-          <button className="primary-btn small" onClick={() => setShowCreate(true)}>
+          <button className="primary-btn small" onClick={openCreateModal}>
             <PlusCircle size={16} /> 새 학급(학습) 만들기
           </button>
           <button className="secondary-btn small" onClick={onLogout}>
@@ -163,7 +179,7 @@ export default function TeacherPortal({ account, initialClasses, onOpenDashboard
             <p className="muted-text" style={{ marginBottom: 16 }}>
               우리 반 AppleTree를 새로 만들어 학생들에게 학급 코드를 공유해 보세요.
             </p>
-            <button className="primary-btn" onClick={() => setShowCreate(true)}>
+            <button className="primary-btn" onClick={openCreateModal}>
               <PlusCircle size={17} /> 첫 번째 학급 만들기
             </button>
           </div>

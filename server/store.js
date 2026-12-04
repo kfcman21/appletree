@@ -189,8 +189,46 @@ class ShardedStore {
     this.teachersLoadedAt = 0;
     this.kvLoadedAt = new Map(); // code -> timestamp
     this.dirtyTimers = new Map(); // code -> timeout
+    this.pendingWrites = new Set(); // Promise tracking for serverless await
     this.inflightKv = new Map(); // code -> Promise (stampede 방지)
     this.initLocalDir();
+  }
+
+  // 공식 Upstash Redis REST 커맨드 실행 (UTF-8 한글·이모지·대용량 JSON 100% 무손실)
+  async kvCommand(commandArgs) {
+    if (!this.hasRemoteKV()) return null;
+    try {
+      const res = await fetch(KV_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${KV_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(commandArgs)
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        console.error(`[Store] KV command ${commandArgs[0]} failed (${res.status}):`, errTxt.slice(0, 160));
+        return null;
+      }
+      const json = await res.json();
+      return json?.result ?? null;
+    } catch (err) {
+      console.error(`[Store] KV command ${commandArgs[0]} error:`, err.message);
+      return null;
+    }
+  }
+
+  // Serverless 응답 전 모든 진행 중인 Redis/디스크 쓰기 완료 보장!
+  async flushPendingWrites() {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.allSettled(Array.from(this.pendingWrites));
+  }
+
+  trackWrite(promise) {
+    this.pendingWrites.add(promise);
+    promise.finally(() => this.pendingWrites.delete(promise));
+    return promise;
   }
 
   seedDemoTeacher() {
@@ -285,21 +323,16 @@ class ShardedStore {
     const p = (async () => {
       try {
         const key = `appletree:class:${code}`;
-        const res = await fetch(`${KV_URL}/get/${encodeURIComponent(key)}`, {
-          headers: { Authorization: `Bearer ${KV_TOKEN}` }
-        });
-        if (res.ok) {
-          const json = await res.json();
-          if (json?.result) {
-            const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
-            if (parsed?.code) {
-              if (!parsed.version) parsed.version = 1;
-              this.classrooms.set(code, parsed);
-              this.evictIfNeeded();
-            }
-          } else if (code === 'APPLE1' && !this.classrooms.has('APPLE1')) {
-            this.classrooms.set('APPLE1', createDemoClassroom());
+        const rawVal = await this.kvCommand(['GET', key]);
+        if (rawVal) {
+          const parsed = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
+          if (parsed?.code) {
+            if (!parsed.version) parsed.version = 1;
+            this.classrooms.set(code, parsed);
+            this.evictIfNeeded();
           }
+        } else if (code === 'APPLE1' && !this.classrooms.has('APPLE1')) {
+          this.classrooms.set('APPLE1', createDemoClassroom());
         }
         this.kvLoadedAt.set(code, Date.now());
       } catch (err) {
@@ -314,7 +347,7 @@ class ShardedStore {
     return p;
   }
 
-  // 비동기 디바운스 저장: 이벤트 루프 블로킹 0ms!
+  // 비동기 디바운스 저장 (Serverless에서는 trackWrite로 응답 전 await 보장!)
   schedulePersist(rawCode, bumpVersion = true) {
     const code = safeCode(rawCode);
     const cls = this.classrooms.get(code);
@@ -324,7 +357,6 @@ class ShardedStore {
       cls.version = (cls.version || 1) + 1;
     }
 
-    // Serverless에서는 응답 전 즉시 비동기 flush, 상시 서버에서는 350ms 디바운스 배치
     const delay = IS_SERVERLESS ? 0 : 350;
     if (this.dirtyTimers.has(code)) {
       clearTimeout(this.dirtyTimers.get(code));
@@ -337,15 +369,8 @@ class ShardedStore {
       const serialized = JSON.stringify(current);
 
       if (this.hasRemoteKV()) {
-        const key = `appletree:class:${code}`;
-        fetch(`${KV_URL}/set/${encodeURIComponent(key)}`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${KV_TOKEN}`,
-            'Content-Type': 'application/json'
-          },
-          body: serialized
-        }).catch((err) => console.error(`[Store] KV write failed for ${code}:`, err.message));
+        await this.kvCommand(['SET', `appletree:class:${code}`, serialized]);
+        this.kvLoadedAt.set(code, Date.now());
       }
 
       try {
@@ -355,7 +380,6 @@ class ShardedStore {
         await fsp.writeFile(tmp, serialized, 'utf-8');
         await fsp.rename(tmp, target);
       } catch {
-        // fallback direct write on drives that restrict rapid rename
         try {
           await fsp.writeFile(path.join(DATA_DIR, `${code}.json`), serialized, 'utf-8');
         } catch {
@@ -365,9 +389,9 @@ class ShardedStore {
     };
 
     if (delay === 0) {
-      flush();
+      this.trackWrite(flush());
     } else {
-      this.dirtyTimers.set(code, setTimeout(flush, delay));
+      this.dirtyTimers.set(code, setTimeout(() => { this.trackWrite(flush()); }, delay));
     }
   }
 
@@ -490,6 +514,9 @@ class ShardedStore {
     this.classrooms.set(code, classroom);
     this.evictIfNeeded();
     this.schedulePersist(code, false);
+    if (this.hasRemoteKV()) {
+      this.trackWrite(this.kvCommand(['DEL', `appletree:presence:${code}`]));
+    }
 
     if (cleanOwner && this.teachers.has(cleanOwner)) {
       const teacher = this.teachers.get(cleanOwner);
@@ -509,17 +536,12 @@ class ShardedStore {
     }
     if (!force && Date.now() - this.teachersLoadedAt < 2500) return;
     try {
-      const res = await fetch(`${KV_URL}/get/${encodeURIComponent('appletree:teachers:v1')}`, {
-        headers: { Authorization: `Bearer ${KV_TOKEN}` }
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.result) {
-          const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
-          if (parsed && typeof parsed === 'object') {
-            for (const [k, v] of Object.entries(parsed)) {
-              this.teachers.set(k, v);
-            }
+      const rawVal = await this.kvCommand(['GET', 'appletree:teachers:v1']);
+      if (rawVal) {
+        const parsed = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            this.teachers.set(k, v);
           }
         }
       }
@@ -534,21 +556,20 @@ class ShardedStore {
     const obj = Object.fromEntries(this.teachers.entries());
     const serialized = JSON.stringify(obj);
 
-    if (this.hasRemoteKV()) {
-      fetch(`${KV_URL}/set/${encodeURIComponent('appletree:teachers:v1')}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${KV_TOKEN}`,
-          'Content-Type': 'application/json'
-        },
-        body: serialized
-      }).catch(() => {});
-    }
+    const task = (async () => {
+      if (this.hasRemoteKV()) {
+        await this.kvCommand(['SET', 'appletree:teachers:v1', serialized]);
+        this.teachersLoadedAt = Date.now();
+      }
+      try {
+        await fsp.mkdir(DATA_DIR, { recursive: true });
+        await fsp.writeFile(TEACHERS_FILE, serialized, 'utf-8');
+      } catch {
+        // ignore
+      }
+    })();
 
-    fsp
-      .mkdir(DATA_DIR, { recursive: true })
-      .then(() => fsp.writeFile(TEACHERS_FILE, serialized, 'utf-8'))
-      .catch(() => {});
+    return this.trackWrite(task);
   }
 
   registerTeacher({ username, password, displayName, schoolName }) {
@@ -650,8 +671,31 @@ class ShardedStore {
       t.classCodes = (t.classCodes || []).filter((c) => c !== cleanCode);
       this.persistTeachers();
     }
+    if (this.hasRemoteKV()) {
+      this.trackWrite(this.kvCommand(['DEL', `appletree:class:${cleanCode}`, `appletree:presence:${cleanCode}`]));
+    }
     fsp.unlink(path.join(DATA_DIR, `${cleanCode}.json`)).catch(() => {});
     return true;
+  }
+
+  // 학급 활동 데이터만 0으로 깨끗이 초기화 (학급 코드·이름·교사 소유권 유지)
+  resetClassroomData(code) {
+    const cleanCode = safeCode(code);
+    const cls = this.classrooms.get(cleanCode);
+    if (!cls) return null;
+    cls.classPoints = { applePoints: 0, happinessPoints: 0 };
+    cls.students = {};
+    cls.messages = [];
+    cls.chatLogs = [];
+    cls.warnings = [];
+    cls.teacherGifts = [];
+    cls.mutedStudents = {};
+    cls.frozen = false;
+    this.schedulePersist(cleanCode, true);
+    if (this.hasRemoteKV()) {
+      this.trackWrite(this.kvCommand(['DEL', `appletree:presence:${cleanCode}`]));
+    }
+    return cls;
   }
 
   registerStudent(code, studentNumber, avatar) {

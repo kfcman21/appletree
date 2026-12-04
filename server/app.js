@@ -159,6 +159,21 @@ export function createExpressApp(hooks = {}) {
     next();
   });
 
+  // Serverless 환경에서 쓰기(POST/DELETE) 응답 전 모든 Redis 저장(SET/DEL)이 완료되도록 자동 await!
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      const origJson = res.json.bind(res);
+      res.json = (body) => {
+        store
+          .flushPendingWrites()
+          .then(() => origJson(body))
+          .catch(() => origJson(body));
+        return res;
+      };
+    }
+    next();
+  });
+
   // 학급 코드가 경로/본문에 있을 때 해당 학급 샤드만 온디맨드 로드 (전체 로드 X)
   async function loadClass(code) {
     return store.ensureClassLoaded(code);
@@ -221,9 +236,9 @@ export function createExpressApp(hooks = {}) {
     res.json({ token, teacher, classes });
   });
 
-  // 교사: 내가 생성한 학급(학습) 리스트 조회
+  // 교사: 내가 생성한 학급(학습) 리스트 조회 (Redis 최신 동기화)
   app.get('/api/teacher/my-classes', async (req, res) => {
-    await store.ensureTeachersLoaded();
+    await store.ensureTeachersLoaded(true);
     const token = String(req.headers['x-teacher-token'] || '').trim();
     const username = verifyTeacherToken(token);
     if (!username) {
@@ -240,13 +255,13 @@ export function createExpressApp(hooks = {}) {
     res.json({ teacher, classes });
   });
 
-  // 교사: 새 학급 생성 (로그인 상태면 내 학급 리스트에 자동 연결!)
+  // 교사: 새 학급 생성 (완전 초기화된 새 학급 생성 + Redis 즉시 저장 + 최신 학급 리스트 함께 반환!)
   app.post('/api/classrooms', async (req, res) => {
     const ip = req.ip || 'global';
     if (!checkRateLimit(`create:${ip}`, 30, 60_000)) {
       return res.status(429).json({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
     }
-    await store.ensureTeachersLoaded();
+    await store.ensureTeachersLoaded(true);
     const token = String(req.headers['x-teacher-token'] || '').trim();
     const ownerUsername = verifyTeacherToken(token);
 
@@ -265,13 +280,36 @@ export function createExpressApp(hooks = {}) {
       ownerUsername,
       theme
     });
+    // 새 학급과 교사 목록을 Redis에 확실히 커밋 완료 후 응답
+    await store.flushPendingWrites();
+
+    const classes = ownerUsername
+      ? await store.getTeacherClassSummaries(
+          ownerUsername,
+          async (c) => (await getOnlineStudentNumbersAsync(c)).length
+        )
+      : undefined;
+
     res.status(201).json({
       code: classroom.code,
       name: classroom.name,
       studentCount: classroom.studentCount,
       teacherPin: classroom.teacherPin,
-      theme: classroom.theme
+      theme: classroom.theme,
+      classes
     });
+  });
+
+  // 교사: 해당 학급 활동 데이터 0으로 초기화 (코드·이름 유지)
+  app.post('/api/teacher/:code/reset-class', async (req, res) => {
+    const classroom = await verifyTeacher(req, res);
+    if (!classroom) return;
+    store.resetClassroomData(classroom.code);
+    roomPlayersByNum.delete(classroom.code);
+    await store.flushPendingWrites();
+    onClassStateChanged(classroom.code);
+    onMessagesRefresh(classroom.code, { reset: true });
+    res.json(store.getTeacherView(classroom.code, []));
   });
 
   // 교사: 내가 만든 학급 삭제

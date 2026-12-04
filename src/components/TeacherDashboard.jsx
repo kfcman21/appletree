@@ -160,6 +160,18 @@ export default function TeacherDashboard({ session, hasPortal = false, onBackToP
     postAction('freeze', { frozen: !data.frozen });
   };
 
+  const handleResetClassData = async () => {
+    if (
+      !window.confirm(
+        `"${data?.name}" (${code}) 학급의 포인트, 편지, 경고, 선물 기록을 모두 0으로 초기화할까요?\n(학급 코드와 학급명은 유지됩니다.)`
+      )
+    ) {
+      return;
+    }
+    await postAction('reset-class', {});
+    showTeacherNotice('🔄 학급 활동 데이터가 깨끗하게 초기화되었어요!');
+  };
+
   const handleToggleMute = (studentNumber, currentlyMuted) => {
     postAction('mute', { studentNumber, muted: !currentlyMuted });
   };
@@ -333,6 +345,13 @@ export default function TeacherDashboard({ session, hasPortal = false, onBackToP
                 <PauseCircle size={17} /> 활동 일시 중지
               </>
             )}
+          </button>
+          <button
+            className="secondary-btn small"
+            onClick={handleResetClassData}
+            title="학급 활동 데이터 0으로 초기화"
+          >
+            <RotateCcw size={15} /> 데이터 초기화
           </button>
           <button className="secondary-btn small" onClick={onExit}>
             <LogOut size={16} /> 나가기
